@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { taskKey, recent } from "./rules";
+import { useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import ImportDialog, { ByLink } from "./ImportDialog";
+import { FileImport, ByLink, WorkshopDownload } from "./ImportDialog";
 import VideoVolume, {
   useVolume,
   defaultAudio,
@@ -15,7 +16,8 @@ import {
   Compass,
   Library,
   Settings,
-  Plus,
+  Link2,
+  FolderOpen,
   Heart,
   Play,
   Pause,
@@ -28,6 +30,9 @@ import {
   Image,
   X,
   Trash2,
+  SlidersHorizontal,
+  ListMusic,
+  History,
   ChevronDown,
   LoaderCircle,
 } from "lucide-react";
@@ -43,7 +48,34 @@ export type Item = {
   app: number;
   favorite: boolean;
 };
+import {
+  basic,
+  defaults,
+  emptyRotation,
+  Thumbnail,
+  Personalize,
+  Playlist,
+  type Choices,
+  type Rotation,
+  type Look,
+} from "./Features";
+type Transfer = {
+  item: Entry | null;
+  path?: string;
+  archive?: string;
+  watch: boolean;
+  key: string;
+  title: string;
+};
 type Snapshot = {
+  choices: Choices;
+  rotation: Rotation;
+  playlists: Rotation[];
+  looks: Record<string, Look>;
+  history: string[];
+  ducked: boolean;
+  storage: string;
+
   audio: AudioLevel;
   source: string | null;
   tracks: string[];
@@ -80,83 +112,194 @@ function App() {
       .catch(() => {});
   }, [theme]);
   const [revision, reload] = useState(1);
+  const [historyMode, historyView] = useState(false);
+  const [release, offer] = useState("");
+  const stayHere = useRef(false);
+  const [expanded, expand] = useState(false);
+  const [failures, fail] = useState<(Transfer & { message: string })[]>([]);
+  const waiting = useRef<Transfer[]>([]);
+  const processing = useRef<Transfer | null>(null);
+  const [queue, displayQueue] = useState<Transfer[]>([]);
+  function removeQueued(key: string) {
+    waiting.current = waiting.current.filter((t) => t.key !== key);
+    displayQueue([...waiting.current]);
+  }
+
   const [download, track] = useState<Entry | null>(null);
-  type Progress = { message: string; percent: number | null; guard: boolean };
+  type Progress = {
+    message: string;
+    percent: number | null;
+    watching?: boolean;
+    candidate?: { token: string; name: string } | null;
+  };
   const [progress, status] = useState<Progress>({
     message: "",
     percent: null,
-    guard: false,
   });
-  const [code, enter] = useState("");
   const [fallback, setFallback] = useState<Entry | null>(null);
+  // A background import can change the library selection while a dialog is open.
+  const [confirmItem, setConfirmItem] = useState<Item | null>(null);
   const [reason, explain] = useState("");
-  const [downloadOptions, options] = useState(false);
+  const [steamTab, setSteamTab] = useState(false);
   const settings = () => {
-    options(false);
+    stayHere.current = true;
+    setSteamTab(false);
     show("Settings");
   };
-  function openImport(item: Entry | null = null, why = "") {
+  function openImport(item: Entry, why = "") {
     setFallback(item);
     explain(why);
     error("");
-    show(item ? "Workshop files" : "Import wallpaper");
+    show("Browser download");
   }
-  async function answer(code: string) {
+  async function decideDownload(accept: boolean) {
+    if (!progress.candidate) return;
     try {
-      await invoke("answer", { code });
-      enter("");
+      await invoke("confirm_download", {
+        token: progress.candidate.token,
+        accept,
+      });
     } catch (e) {
       error(String(e));
     }
   }
-  async function install(item: Entry | null, path?: string, assisted = false) {
-    if (download || busy) return;
-    if (
-      item &&
-      data.items.some((i) => i.id === item.id && i.app === item.app)
-    ) {
-      show("");
-      go("Library");
-      search("");
-      filter("All types");
-      select(item.id);
-      return;
-    }
-    error("");
-    show("");
-    enter("");
-    track(
-      item || {
-        title: path?.split(/[\\/]/).pop() || "Import",
-        author: "",
-        id: "",
-        app: 0,
-        size: 0,
-        thumb: "",
-      },
-    );
-    status({ message: "Starting…", percent: null, guard: false });
+  async function cancelInstall() {
     try {
-      const id = await invoke<string>(
-        assisted ? "assisted_install" : item ? "install" : "import_local",
-        assisted ? { item } : item ? { item, path: path ?? null } : { path },
-      );
-      await refresh();
-      setFallback(null);
-      go("Library");
-      filter("All types");
-      search("");
-      select(id);
-      window.scrollTo(0, 0);
+      await invoke("cancel_install");
     } catch (e) {
-      if (String(e).includes("canceled")) return;
-      if (item) openImport(item, String(e));
-      else error(String(e));
-    } finally {
-      track(null);
+      error(String(e));
     }
   }
+  function install(
+    item: Entry | null,
+    path?: string,
+    archive?: string,
+    watch = false,
+  ) {
+    const key = taskKey(item?.id, path);
+    if (
+      processing.current?.key === key ||
+      waiting.current.some((t) => t.key === key)
+    ) {
+      error("Already in the download queue.");
+      return;
+    }
+    const existing =
+      item && data.items.find((i) => i.id === item.id && i.app === item.app);
+    show("");
+    if (existing) {
+      fail((list) => list.filter((x) => x.key !== key));
+      selectInstalled(existing.id);
+      return;
+    }
+    const task = {
+      item,
+      path,
+      archive,
+      watch,
+      key,
+      title: item?.title || path?.split(/[\\/]/).pop() || "Import",
+    };
+    fail((list) => list.filter((x) => x.key !== key));
+    waiting.current.push(task);
+    displayQueue([...waiting.current]);
+    if (processing.current) {
+      stayHere.current = true;
+      expand(true);
+      return;
+    }
+    stayHere.current = false;
+    void drain();
+  }
+  function selectInstalled(id: string) {
+    go("Library");
+    historyView(false);
+    filter("All types");
+    search("");
+    select(id);
+    window.scrollTo(0, 0);
+  }
+  async function drain() {
+    if (processing.current) return;
+    let last = "",
+      message = "",
+      failed = false;
+    while (waiting.current.length) {
+      const task = waiting.current.shift()!;
+      const { item, path, watch, archive } = task;
+      processing.current = task;
+      displayQueue([...waiting.current]);
+      error("");
+      track(
+        item || {
+          title: task.title,
+          author: "",
+          id: "",
+          app: 0,
+          size: 0,
+          thumb: "",
+        },
+      );
+      status({ message: "Starting…", percent: null });
+      try {
+        last = await invoke<string>(
+          watch ? "watch_download" : item ? "install" : "import_local",
+          watch
+            ? { item }
+            : item
+              ? { item, path: path ?? null, archive: archive ?? null }
+              : { path },
+        );
+        message = "Wallpaper ready in your library.";
+        if (!item && data.items.some((i) => i.id === last))
+          error("Already in your library. Reusing the existing wallpaper.");
+        await refresh();
+      } catch (e) {
+        if (!String(e).includes("canceled")) {
+          failed = true;
+          message = String(e);
+          fail((list) =>
+            [
+              ...list.filter((x) => x.key !== task.key),
+              { ...task, message: String(e) },
+            ].slice(-10),
+          );
+          expand(true);
+          if (
+            !stayHere.current &&
+            !waiting.current.length &&
+            item &&
+            !watch &&
+            !archive &&
+            !message.startsWith("This item belongs")
+          )
+            openImport(item, message);
+        } else message = "Import canceled.";
+      }
+    }
+    processing.current = null;
+    track(null);
+    if (last && stayHere.current && !failed) {
+      error("Downloads complete. Open Library to see your wallpapers.");
+    }
+    if (last && !failed && !stayHere.current) {
+      selectInstalled(last);
+      expand(false);
+    }
+    await invoke("transfers_finished", {
+      message: failed
+        ? "Some downloads failed. Retry from Workshop or Import file."
+        : message,
+    }).catch((e) => error(String(e)));
+  }
   const [data, set] = useState<Snapshot>({
+    choices: defaults,
+    rotation: emptyRotation,
+    playlists: [],
+    looks: {},
+    history: [],
+    ducked: false,
+    storage: "",
     audio: defaultAudio,
     source: null,
     tracks: [],
@@ -167,11 +310,8 @@ function App() {
     steam: {
       configured: false,
       remembered: false,
-      account: false,
-      remember_login: false,
       mirror: "",
       browser: "",
-      depot: null,
       repkg: null,
     },
     active: {},
@@ -193,9 +333,27 @@ function App() {
       .then((next) => {
         audio.sync(next.audio);
         set(next);
+        ready(true);
         if (next.notice) error(next.notice);
       })
       .catch((e) => error(String(e)));
+  const [loaded, ready] = useState(false);
+  useEffect(() => {
+    if (!loaded || !data.choices.updates) return;
+    function check() {
+      const last = Number(localStorage.getItem("drift.checked") || 0);
+      if (Date.now() - last < 86400000) return;
+      localStorage.setItem("drift.checked", String(Date.now()));
+      invoke<string | null>("updates")
+        .then((v) => {
+          if (v) offer(v);
+        })
+        .catch(() => {});
+    }
+    check();
+    const timer = window.setInterval(check, 3600000);
+    return () => clearInterval(timer);
+  }, [loaded, data.choices.updates]);
   useEffect(() => {
     refresh();
     let off = [
@@ -225,7 +383,11 @@ function App() {
     "";
   const playing = data.active[target] || data.active.span;
   const playbackTarget = data.active.span ? "span" : target;
-  const list = data.items.filter(
+  const library =
+    historyMode && page === "Library"
+      ? recent(data.history, data.items)
+      : data.items;
+  const list = library.filter(
     (i) =>
       (page !== "Favorites" || i.favorite) &&
       (type === "All types" || type === i.kind) &&
@@ -267,6 +429,7 @@ function App() {
       !approved &&
       !(i.app === 0 && i.author === "Drift")
     ) {
+      setConfirmItem(i);
       show("Trust this web wallpaper?");
       return;
     }
@@ -290,17 +453,23 @@ function App() {
           <img width="32" src="/drift.svg" />
           Drift
         </div>
-        <nav>
+        <nav aria-label="Main">
           {[
             ["Library", Library],
             ["Workshop", Compass],
+            ["Import file", FolderOpen],
+            ["Import link", Link2],
             ["Favorites", Heart],
           ].map(([label, Icon]) => (
             <button
               key={String(label)}
+              aria-current={label === page ? "page" : undefined}
               className={label === page ? "on" : ""}
               onClick={() => {
+                stayHere.current = true;
                 go(String(label));
+                historyView(false);
+                window.scrollTo(0, 0);
                 search("");
                 filter("All types");
               }}
@@ -313,18 +482,22 @@ function App() {
         <div className="flex items-center gap-3 ml-auto">
           <div role="group" className="modes" aria-label="Appearance">
             <button
+              aria-label="Light"
+              title="Light"
               aria-pressed={theme === "light"}
               onClick={() => setTheme("light")}
             >
               <Sun />
-              Light
+              <span>Light</span>
             </button>
             <button
+              aria-label="Dark"
+              title="Dark"
               aria-pressed={theme === "dark"}
               onClick={() => setTheme("dark")}
             >
               <Moon />
-              Dark
+              <span>Dark</span>
             </button>
           </div>
           <label className="picker">
@@ -371,23 +544,51 @@ function App() {
         </div>
       </header>
       <main>
-        {page === "Workshop" ? (
+        {release && (
+          <div className="release row-title">
+            <span>Drift {release} is available.</span>
+            <button
+              className="mini ml-auto"
+              onClick={() =>
+                invoke("open_release").catch((e) => error(String(e)))
+              }
+            >
+              View release
+            </button>
+            <button
+              className="icon"
+              title="Dismiss update"
+              onClick={() => offer("")}
+            >
+              <X />
+            </button>
+          </div>
+        )}
+        {page === "Import file" ? (
+          <FileImport
+            disabled={busy || !!modal}
+            choose={(path) => install(null, path)}
+          />
+        ) : page === "Import link" ? (
+          <ByLink disabled={busy || !!modal} install={install} />
+        ) : page === "Workshop" ? (
           <Workshop
-            byLink={() => show("Install by link")}
             canMirror={!!data.steam.mirror}
-            manual={(item) =>
-              openImport(
-                item,
-                "Steam did not provide a direct file. Try an assisted download or import your own copy.",
-              )
-            }
+            manual={(item) => openImport(item)}
             install={install}
-            busy={!!download || busy}
+            busy={busy}
+            queued={[...queue.map((t) => t.key), download?.id || ""]}
+            previews={data.choices.previews}
             api={data.steam.configured ? revision : 0}
-            settings={settings}
+            settings={() => {
+              stayHere.current = true;
+              setSteamTab(true);
+              show("Settings");
+            }}
             items={data.items}
             apply={(i) => {
               go("Library");
+              historyView(false);
               search("");
               filter("All types");
               apply(i);
@@ -490,6 +691,18 @@ function App() {
                     ) : (
                       <span className="no-track">No audio track</span>
                     ))}
+                  {current.kind !== "Web" && (
+                    <button
+                      className="icon"
+                      title="Personalize"
+                      onClick={() => {
+                        setConfirmItem(current);
+                        show("Personalize");
+                      }}
+                    >
+                      <SlidersHorizontal />
+                    </button>
+                  )}
                   {star(current)}
                   <button
                     className="icon"
@@ -499,16 +712,50 @@ function App() {
                         : "Remove from library"
                     }
                     disabled={active || busy}
-                    onClick={() => show("Remove wallpaper?")}
+                    onClick={() => {
+                      setConfirmItem(current);
+                      show("Remove wallpaper?");
+                    }}
                   >
                     <Trash2 />
                   </button>
                 </div>
               </section>
             )}
-            <div className="bar">
-              <h2>{page === "Library" ? "My library" : page}</h2>
+            {data.ducked && (
+              <small role="status">
+                Video volume lowered while another app plays audio
+              </small>
+            )}
+            <div className="bar library-bar">
+              <h2>
+                {page === "Library"
+                  ? historyMode
+                    ? "History"
+                    : "My library"
+                  : page}
+              </h2>
               <span className="count">{list.length}</span>
+              {page === "Library" && (
+                <>
+                  <button
+                    title="Recent wallpapers"
+                    aria-pressed={historyMode}
+                    onClick={() => {
+                      historyView(!historyMode);
+                      search("");
+                      filter("All types");
+                    }}
+                  >
+                    <History />
+                    <span>{historyMode ? "All" : "History"}</span>
+                  </button>
+                  <button onClick={() => show("Playlist")} title="Playlist">
+                    <ListMusic />
+                    <span>Playlist</span>
+                  </button>
+                </>
+              )}
               <label className="search ml-auto">
                 <Search />
                 <input
@@ -531,14 +778,6 @@ function App() {
                   ))}
                 </select>
               </label>
-              <button
-                className="primary"
-                disabled={busy || !!download}
-                onClick={() => openImport()}
-              >
-                <Plus />
-                Import
-              </button>
             </div>
             <div className="gridWall">
               {list.map((i) => {
@@ -557,7 +796,11 @@ function App() {
                           window.scrollTo({ top: 0, behavior: "smooth" });
                       }}
                     >
-                      <img src={art(i)} loading="lazy" />
+                      <Thumbnail
+                        item={i}
+                        enabled={data.choices.previews && !modal}
+                        art={art(i)}
+                      />
                       <span className="pill">
                         <Icon />
                         {i.kind}
@@ -594,11 +837,13 @@ function App() {
             </div>
             {!list.length && (
               <div className="empty">
-                {query || type !== "All types"
-                  ? "No wallpapers match your filters."
-                  : page === "Favorites"
-                    ? "Use the heart on a wallpaper to save it here."
-                    : "Import a wallpaper file, ZIP or folder to get started."}
+                {historyMode && !library.length
+                  ? "Apply a wallpaper to start your history."
+                  : query || type !== "All types"
+                    ? "No wallpapers match your filters."
+                    : page === "Favorites"
+                      ? "Use the heart on a wallpaper to save it here."
+                      : "Open Import file or Import link to add a wallpaper."}
               </div>
             )}
           </>
@@ -619,24 +864,63 @@ function App() {
                   <X />
                 </button>
               </div>
-              {modal === "Install by link" ? (
-                <ByLink install={install} />
-              ) : modal === "Import wallpaper" || modal === "Workshop files" ? (
-                <ImportDialog
+              {modal === "Playlist" ? (
+                <Playlist
+                  items={data.items}
+                  initial={data.rotation}
+                  playlists={data.playlists}
+                  remove={async (name) => {
+                    if (await run("delete_playlist", { name })) show("");
+                  }}
+                  target={target}
+                  screens={data.screens}
+                  schedule={data.choices.labs.schedule}
+                  save={async (value) => {
+                    try {
+                      await invoke("rotation", { value });
+                      await refresh();
+                      show("");
+                    } catch (e) {
+                      error(String(e));
+                    }
+                  }}
+                />
+              ) : modal === "Personalize" && confirmItem ? (
+                <Personalize
+                  item={confirmItem}
+                  initial={data.looks[confirmItem.id] || basic}
+                  creator={data.choices.labs.creator}
+                  save={async (look) => {
+                    if (await run("adjust", { id: confirmItem.id, look }))
+                      show("");
+                  }}
+                  create={async (title, look) => {
+                    try {
+                      const id = await invoke<string>("create_variant", {
+                        id: confirmItem.id,
+                        title,
+                        look,
+                      });
+                      await refresh();
+                      show("");
+                      selectInstalled(id);
+                    } catch (e) {
+                      error(String(e));
+                    }
+                  }}
+                />
+              ) : modal === "Browser download" && fallback ? (
+                <WorkshopDownload
                   item={fallback}
                   reason={reason}
                   browser={data.steam.browser}
-                  choose={(path) => install(fallback, path)}
-                  retry={() => install(fallback)}
-                  assisted={() => install(fallback, undefined, true)}
-                  configure={() => {
-                    options(true);
-                    show("Settings");
-                  }}
+                  watch={() => install(fallback, undefined, undefined, true)}
                 />
               ) : modal === "Settings" ? (
                 <Preferences
-                  downloads={downloadOptions}
+                  initialTab={steamTab ? "Steam" : "Playback"}
+                  choices={data.choices}
+                  storage={data.storage}
                   audio={audio}
                   auto={data.auto}
                   eco={data.eco}
@@ -645,31 +929,27 @@ function App() {
                     await refresh();
                     reload((n) => n + 1);
                     error("");
-                    if (downloadOptions && fallback)
-                      openImport(
-                        fallback,
-                        "Settings saved. Retry the installation or choose a file.",
-                      );
-                    else show("");
+                    show("");
                   }}
                 />
               ) : (
-                current && (
+                confirmItem && (
                   <>
                     <p>
                       {modal.startsWith("Trust")
-                        ? "HTML wallpapers can run scripts and contact external sites. Only apply files from a creator you trust."
+                        ? confirmItem.title +
+                          " can run scripts and contact external sites. Only apply files from a creator you trust."
                         : "Remove " +
-                          current.title +
+                          confirmItem.title +
                           " from your library? The files will stay on disk."}
                     </p>
                     <button
                       className="primary mt-5"
                       onClick={() => {
-                        if (modal.startsWith("Trust")) apply(current, true);
+                        if (modal.startsWith("Trust")) apply(confirmItem, true);
                         else {
                           show("");
-                          run("change", { id: current.id, remove: true });
+                          run("change", { id: confirmItem.id, remove: true });
                         }
                       }}
                     >
@@ -682,45 +962,134 @@ function App() {
           </section>
         </div>
       )}
-      {download && (
+      {(download || failures.length > 0) && (
         <div className="transfer">
-          <div className="flex items-center justify-between gap-3">
-            <strong className="truncate">{download.title}</strong>
+          <div className="row-title">
             <button
-              className="icon"
-              title="Cancel installation"
-              onClick={() => answer("")}
+              className="mini"
+              aria-expanded={expanded}
+              onClick={() => expand(!expanded)}
             >
-              <X />
+              Downloads{queue.length ? " · " + queue.length + " waiting" : ""}{" "}
+              {failures.length > 0 ? " · " + failures.length + " failed" : ""}{" "}
+              <ChevronDown />
             </button>
-          </div>
-          <progress max="100" value={progress.percent ?? undefined} />
-          <div className="flex justify-between">
-            <span>{progress.message}</span>
-            {progress.percent !== null && (
-              <span>{progress.percent.toFixed(1)}%</span>
+            {!download && (
+              <button
+                className="icon"
+                title="Clear failed"
+                onClick={() => fail([])}
+              >
+                <X />
+              </button>
             )}
           </div>
-          {progress.guard && (
-            <form
-              className="flex gap-2 mt-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                answer(code.trim());
-              }}
-            >
-              <input
-                aria-label="Steam Guard code"
-                className="grow"
-                autoComplete="off"
-                required
-                pattern="[A-Za-z0-9]{4,10}"
-                value={code}
-                onChange={(e) => enter(e.target.value)}
-                placeholder="Steam Guard code"
-              />
-              <button className="primary">Submit</button>
-            </form>
+          {expanded && (
+            <div className="queue-list">
+              {queue.map((t) => (
+                <div className="row-title" key={t.key}>
+                  <span className="truncate">{t.title}</span>
+                  <button
+                    className="icon"
+                    title="Remove queued download"
+                    onClick={() => removeQueued(t.key)}
+                  >
+                    <X />
+                  </button>
+                </div>
+              ))}
+              {failures.map((t) => (
+                <div key={t.key}>
+                  <div className="row-title">
+                    <strong className="truncate grow">{t.title}</strong>
+                    <button
+                      className="mini"
+                      onClick={() =>
+                        install(t.item, t.path, t.archive, t.watch)
+                      }
+                    >
+                      Retry
+                    </button>
+                    <button
+                      className="icon"
+                      title="Dismiss failure"
+                      onClick={() =>
+                        fail((list) => list.filter((x) => x.key !== t.key))
+                      }
+                    >
+                      <X />
+                    </button>
+                  </div>
+                  <small>{t.message}</small>
+                </div>
+              ))}
+            </div>
+          )}
+          {download && (
+            <>
+              <div className="flex items-center justify-between gap-3">
+                <strong className="truncate">{download.title}</strong>
+                <button
+                  className="icon"
+                  title="Cancel installation"
+                  onClick={cancelInstall}
+                >
+                  <X />
+                </button>
+              </div>
+              {!progress.watching && (
+                <progress max="100" value={progress.percent ?? undefined} />
+              )}
+              {progress.watching && (
+                <div className="mt-3" aria-live="polite">
+                  {progress.candidate && (
+                    <strong
+                      className="block truncate"
+                      title={progress.candidate.name}
+                    >
+                      {progress.candidate.name}
+                    </strong>
+                  )}
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span role="status">{progress.message}</span>
+                {progress.percent !== null && (
+                  <span>{progress.percent.toFixed(1)}%</span>
+                )}
+              </div>
+              {progress.watching && (
+                <div className="flex gap-2 mt-3">
+                  {progress.candidate ? (
+                    <>
+                      <button
+                        className="primary mini"
+                        onClick={() => decideDownload(true)}
+                      >
+                        Import
+                      </button>
+                      <button
+                        className="mini"
+                        onClick={() => decideDownload(false)}
+                      >
+                        Skip
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="mini"
+                      onClick={async () => {
+                        await cancelInstall();
+                        go("Import file");
+                        window.scrollTo(0, 0);
+                      }}
+                    >
+                      Choose manually
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

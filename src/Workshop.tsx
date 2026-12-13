@@ -1,20 +1,18 @@
+import { aspectMatches } from "./rules";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Link2, Search, ChevronDown, Globe, LoaderCircle } from "lucide-react";
+import { Search, ChevronDown, Globe, LoaderCircle } from "lucide-react";
 import { bytes, type Item } from "./App";
-const apps: Record<number, string> = {
-  0: "All workshops",
-  1: "Direct installs",
-  431960: "Wallpaper Engine",
-  2003310: "Wallpaper Alive",
-  672870: "ScreenPlay",
+export type Entry = Omit<Item, "favorite" | "kind"> & {
+  tags?: string[];
+  preview?: string;
 };
-export type Entry = Omit<Item, "favorite" | "kind">;
 type Availability = "creator" | "steam" | "candidate" | "none";
 type Listing = { item: Entry; availability: Availability };
 type Page = { items: Entry[]; warnings: string[]; more: boolean };
 type Props = {
-  byLink: () => void;
+  queued: string[];
+  previews: boolean;
   canMirror: boolean;
   manual: (i: Entry) => void;
   api: number;
@@ -25,8 +23,9 @@ type Props = {
   busy: boolean;
 };
 export default function Workshop({
-  byLink,
   canMirror,
+  queued,
+  previews,
   manual,
   api,
   settings,
@@ -35,7 +34,14 @@ export default function Workshop({
   install,
   busy,
 }: Props) {
-  const [app, source] = useState(0),
+  const [kind, setKind] = useState(""),
+    [category, setCategory] = useState(""),
+    [resolution, setResolution] = useState(""),
+    [ratio, setRatio] = useState(""),
+    [availability, setAccess] = useState("");
+  const [checking, checkingFiles] = useState(false);
+  const [hover, setHover] = useState("");
+  const [directOnly, setDirectOnly] = useState(false),
     [sort, order] = useState(3),
     [page, jump] = useState(1);
   const [query, search] = useState(""),
@@ -44,22 +50,35 @@ export default function Workshop({
   const [results, set] = useState<Page>(),
     [issue, error] = useState("");
   const [sources, setSources] = useState<Record<string, Availability>>({});
+  const visible =
+    results?.items.filter((i) => {
+      if (directOnly) return true;
+      const match = sources[i.id];
+      if (availability === "ready" && !["creator", "steam"].includes(match))
+        return false;
+      if (availability === "check" && match !== "candidate") return false;
+      if (availability === "browser" && match !== "none") return false;
+      return aspectMatches(i.tags, ratio);
+    }) || [];
+  const filters = [kind, category, resolution].filter(Boolean);
+  const filterCount = filters.length + Number(!!ratio) + Number(!!availability);
   useEffect(() => {
     let stale = false;
     error("");
     set(undefined);
     setSources({});
+    checkingFiles(false);
     async function load() {
-      const result =
-        app === 1
-          ? null
-          : await invoke<Page>("workshop", { app, sort, page, query });
+      const result = directOnly
+        ? null
+        : await invoke<Page>("workshop", { sort, page, query, filters });
       if (stale) return;
       if (result) {
         set(result);
         if (!result.items.length) return;
       }
       try {
+        checkingFiles(true);
         const list = await invoke<Listing[]>("workshop_files", {
           items: result?.items ?? null,
         });
@@ -91,6 +110,8 @@ export default function Workshop({
             });
           else error(String(e));
         }
+      } finally {
+        if (!stale) checkingFiles(false);
       }
     }
     load().catch((e) => {
@@ -99,24 +120,30 @@ export default function Workshop({
     return () => {
       stale = true;
     };
-  }, [api, app, sort, query, page, revision]);
+  }, [
+    api,
+    directOnly,
+    sort,
+    query,
+    page,
+    revision,
+    kind,
+    category,
+    resolution,
+  ]);
   return (
     <section className="workshop">
       <div className="row-title">
         <div>
-          <h2>Steam Workshop</h2>
+          <h2>Wallpaper Engine Workshop</h2>
           <small>
-            {app === 1
+            {directOnly
               ? "Workshop projects shared by their creators on GitHub"
               : api
                 ? "Steam Web API"
                 : "Public search · No key needed"}
           </small>
         </div>
-        <button disabled={busy} onClick={byLink}>
-          <Link2 />
-          Install by link
-        </button>
       </div>
       <form
         className="bar"
@@ -137,25 +164,32 @@ export default function Workshop({
             onChange={(e) => edit(e.target.value)}
           />
         </label>
-        <label className="picker">
-          {apps[app]}
-          <ChevronDown />
-          <select
-            aria-label="Workshop source"
-            value={app}
-            onChange={(e) => {
-              source(+e.target.value);
+        <div className="modes" role="group" aria-label="Workshop view">
+          <button
+            type="button"
+            aria-pressed={!directOnly}
+            onClick={() => {
+              setDirectOnly(false);
               jump(1);
+              search(draft);
             }}
           >
-            {[0, 1, 431960, 2003310, 672870].map((k) => (
-              <option key={k} value={k}>
-                {apps[k]}
-              </option>
-            ))}
-          </select>
-        </label>
-        {app !== 1 && (
+            Browse
+          </button>
+          <button
+            type="button"
+            aria-pressed={directOnly}
+            onClick={() => {
+              setDirectOnly(true);
+              jump(1);
+              search("");
+              edit("");
+            }}
+          >
+            Direct installs
+          </button>
+        </div>
+        {!directOnly && (
           <label className="picker">
             {sort === 3 ? "Popular" : sort === 1 ? "Recent" : "Most subscribed"}
             <ChevronDown />
@@ -180,25 +214,115 @@ export default function Workshop({
           Search
         </button>
       </form>
-      {!issue && app !== 1 && (
-        <p className="mb-4 text-sm">
-          Choose{" "}
-          <button
-            className="link"
-            type="button"
-            onClick={() => {
-              source(1);
-              jump(1);
-              search("");
-              edit("");
-            }}
-          >
-            Direct installs
-          </button>{" "}
-          for creator downloads. <strong>Check</strong> looks for a downloadable
-          project. <strong>Options</strong> opens assisted download or file
-          import.
-        </p>
+      {!directOnly && (
+        <details className="filter-panel">
+          <summary>Filters{filterCount ? " · " + filterCount : ""}</summary>
+          <div className="filter-fields">
+            {(
+              [
+                ["Type", kind, setKind, ["Scene", "Video", "Web"]],
+                [
+                  "Category",
+                  category,
+                  setCategory,
+                  [
+                    "Abstract",
+                    "Animal",
+                    "Anime",
+                    "Cartoon",
+                    "Cyberpunk",
+                    "Fantasy",
+                    "Game",
+                    "Landscape",
+                    "Music",
+                    "Nature",
+                    "Relaxing",
+                    "Sci-Fi",
+                    "Space",
+                    "Technology",
+                  ],
+                ],
+                [
+                  "Resolution",
+                  resolution,
+                  setResolution,
+                  [
+                    "1280 x 720",
+                    "1920 x 1080",
+                    "2560 x 1440",
+                    "3840 x 2160",
+                    "Ultrawide 3440 x 1440",
+                    "Portrait 1080 x 1920",
+                    "Portrait 1440 x 2560",
+                    "Dynamic resolution",
+                  ],
+                ],
+              ] as const
+            ).map(([label, value, setValue, choices]) => (
+              <label key={label}>
+                {label}
+                <select
+                  className="native"
+                  value={value}
+                  onChange={(e) => {
+                    setValue(e.target.value);
+                    jump(1);
+                  }}
+                >
+                  <option value="">Any</option>
+                  {choices.map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            <label>
+              Aspect ratio
+              <select
+                className="native"
+                value={ratio}
+                onChange={(e) => setRatio(e.target.value)}
+              >
+                <option value="">Any</option>
+                <option>16:9</option>
+                <option>16:10</option>
+                <option value="portrait">Portrait</option>
+                <option value="wide">Ultrawide</option>
+              </select>
+            </label>
+            <label>
+              Availability
+              <select
+                className="native"
+                value={availability}
+                onChange={(e) => setAccess(e.target.value)}
+              >
+                <option value="">Any</option>
+                <option value="ready">Direct install</option>
+                <option value="check">Creator link</option>
+                <option value="browser">No public link</option>
+              </select>
+            </label>
+            <button
+              className="mini"
+              type="button"
+              onClick={() => {
+                setKind("");
+                setCategory("");
+                setResolution("");
+                setRatio("");
+                setAccess("");
+                jump(1);
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
+          <small>
+            Aspect ratio and availability filter this page. The other filters
+            search the catalogue.
+          </small>
+        </details>
       )}
       {issue ? (
         <div className="connect">
@@ -229,41 +353,73 @@ export default function Workshop({
               {w}
             </p>
           ))}
-          {!results.items.length && (
-            <div className="empty">No matching wallpapers on this page.</div>
+          {!visible.length && (
+            <div className="empty">
+              {checking && availability
+                ? "Checking downloads…"
+                : "No matching wallpapers on this page."}
+            </div>
           )}
           <div className="gridWall">
-            {results.items.map((i) => {
+            {visible.map((i) => {
               const access = sources[i.id];
               const direct = access === "creator" || access === "steam";
-              const local = access === "none" && i.app === 431960 && !canMirror;
+              const local = access === "none" && !canMirror;
               const hint = local
-                ? "Open assisted download or import your own files."
+                ? "Download in your browser"
                 : access === "creator"
                   ? "Download the creator’s GitHub project"
                   : access === "steam"
                     ? "Download from Steam"
                     : access === "candidate"
-                      ? "Check the creator’s GitHub links for this Workshop ID"
+                      ? "Check GitHub releases and projects for this Workshop ID"
                       : "Check download availability";
               const installed = items.find(
                 (x) => x.id === i.id && x.app === i.app,
               );
               return (
                 <article key={i.app + "-" + i.id}>
-                  <div className="art">
-                    <img
-                      referrerPolicy="no-referrer"
-                      src={i.thumb || "/drift.svg"}
-                      loading="lazy"
-                      onError={(e) => {
-                        if (
-                          e.currentTarget.getAttribute("src") !== "/drift.svg"
-                        )
-                          e.currentTarget.src = "/drift.svg";
-                      }}
-                    />
-                    <span className="pill">{apps[i.app]}</span>
+                  <div
+                    className="art"
+                    onPointerEnter={() => previews && setHover(i.id)}
+                    onPointerLeave={() => setHover("")}
+                  >
+                    {hover === i.id &&
+                    i.preview &&
+                    /\.(mp4|webm)(?:\?|$)/i.test(i.preview) ? (
+                      <video
+                        className="workshop-clip"
+                        muted
+                        autoPlay
+                        loop
+                        playsInline
+                        src={i.preview}
+                        onError={() => setHover("")}
+                      />
+                    ) : (
+                      <img
+                        referrerPolicy="no-referrer"
+                        src={
+                          (hover === i.id && i.preview) ||
+                          i.thumb ||
+                          "/drift.svg"
+                        }
+                        loading="lazy"
+                        onError={(e) => {
+                          if (
+                            e.currentTarget.getAttribute("src") !== "/drift.svg"
+                          )
+                            e.currentTarget.src = "/drift.svg";
+                        }}
+                      />
+                    )}
+                    {direct && (
+                      <span className="pill">
+                        {access === "creator"
+                          ? "Creator download"
+                          : "Steam download"}
+                      </span>
+                    )}
                   </div>
                   <div className="details">
                     <div className="min-w-0">
@@ -284,11 +440,21 @@ export default function Workshop({
                     ) : (
                       <button
                         className="mini"
-                        disabled={busy}
+                        disabled={
+                          busy ||
+                          queued.includes(i.id) ||
+                          (local && queued.length > 0)
+                        }
                         title={hint}
                         onClick={() => (local ? manual(i) : install(i))}
                       >
-                        {direct ? "Install" : local ? "Options" : "Check"}
+                        {queued.includes(i.id)
+                          ? "Queued"
+                          : direct
+                            ? "Install"
+                            : local
+                              ? "Browser"
+                              : "Check"}
                       </button>
                     )}
                   </div>
@@ -296,7 +462,7 @@ export default function Workshop({
               );
             })}
           </div>
-          {app !== 1 && (
+          {!directOnly && (
             <div className="flex items-center justify-center gap-5 my-6">
               <button
                 disabled={page === 1}

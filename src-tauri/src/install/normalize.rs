@@ -133,7 +133,7 @@ fn expand(dir: &Path, stage: &Path, task: &Task) -> Res<PathBuf> {
             .iter()
             .any(|p| pkg(p) || library::kind(p) == Some("Video") || p.ends_with("index.html"))
     {
-        task.emit("Unpacking ZIP…", None, false);
+        task.emit("Unpacking ZIP…", None);
         let out = stage.join("unpacked");
         fs::create_dir(&out).map_err(path_error)?;
         unzip(zips[0], &out, &|| task.check())?;
@@ -164,6 +164,41 @@ fn title(json: &serde_json::Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(300).collect())
 }
+// A browser download may lack Workshop metadata (e.g. a loose video).
+// Reject conflicting IDs before unpacking a scene or linking it to the listing.
+pub(super) fn check_workshop_id(json: &serde_json::Value, expected: &str) -> Res<()> {
+    let Some(value) = json.get("workshopid") else {
+        return Ok(());
+    };
+    if value.as_str() == Some(expected)
+        || value.as_u64().is_some_and(|id| id.to_string() == expected)
+    {
+        return Ok(());
+    }
+    Err("This project has a different Workshop ID. Check the selected file or import it separately from Library.".into())
+}
+fn same_file(a: &Path, b: &Path, check: &impl Fn() -> Res<()>) -> Res<bool> {
+    let Ok(mut right) = File::open(b) else {
+        return Ok(false);
+    };
+    let mut left = File::open(a).map_err(path_error)?;
+    let size = left.metadata().map_err(path_error)?.len();
+    if size == 0 || right.metadata().map(|m| m.len()).ok() != Some(size) {
+        return Ok(false);
+    }
+    let mut x = vec![0; 128 * 1024];
+    let mut y = vec![0; x.len()];
+    loop {
+        check()?;
+        let n = left.read(&mut x).map_err(path_error)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        if right.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
 pub(super) fn register(
     task: &Task,
     stage: &Path,
@@ -173,15 +208,18 @@ pub(super) fn register(
 ) -> Res<String> {
     let data = task.app.state::<Data>();
     task.check()?;
-    task.emit("Reading project metadata…", None, false);
+    task.emit("Reading project metadata…", None);
     let dir = expand(dir, stage, task)?;
     let mut project = identify(&dir)?;
+    if let Some(item) = entry {
+        check_workshop_id(&project.json, &item.id)?;
+    }
     let was_scene = pkg(&project.path);
     if was_scene {
         let out = dir.join(format!("drift-assets-{}", library::unique()));
         fs::create_dir(&out).map_err(path_error)?;
-        task.emit("Extracting scene assets…", None, false);
-        run(task, &mut extract_cmd(&project.path, &out)?, "", true)?;
+        task.emit("Extracting scene assets…", None);
+        run_extractor(task, &mut extract_cmd(&project.path, &out)?)?;
         let mut candidates = vec![];
         files(&out, &mut candidates, 0)?;
         project.path = media(&candidates)
@@ -190,6 +228,14 @@ pub(super) fn register(
     }
     task.check()?;
     let mut item = library::local(project.path.clone())?;
+    if matches!(item.kind.as_str(), "Video" | "Image") && !was_scene && entry.is_none() {
+        let existing = data.items.lock().unwrap().clone();
+        for other in existing.iter().filter(|i| i.kind == item.kind) {
+            if same_file(&project.path, &other.path, &|| task.check())? {
+                return Ok(other.id.clone());
+            }
+        }
+    }
     if item.size == 0 {
         return Err("The wallpaper entry is empty.".into());
     }
@@ -249,13 +295,13 @@ pub(super) fn register(
             return Err("Wallpaper exceeds the 8 GiB library limit.".into());
         }
     }
-    let library = data.root.join("library");
+    let library = stage.parent().ok_or("Missing library folder")?;
     let mut dest = library.join(&item.id);
     if dest.exists() {
         dest = library.join(format!("{}-{}", item.id, library::unique()))
     }
     item.path = dest.join(name);
-    task.emit("Adding to library…", None, false);
+    task.emit("Adding to library…", None);
     let thumb_id = library::unique();
     item.thumb = project
         .preview
@@ -290,7 +336,7 @@ pub(super) fn register(
         let _ = fs::remove_file(path);
     }
     result?;
-    task.emit("Installed", Some(100.), false);
+    task.emit("Installed", Some(100.));
     Ok(id)
 }
 
@@ -306,6 +352,30 @@ mod tests {
         writer.write_all(b"test").unwrap();
         writer.finish().unwrap();
         path
+    }
+    #[test]
+    fn duplicate_media_requires_identical_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a.mp4");
+        let b = temp.path().join("b.mp4");
+        fs::write(&a, b"video").unwrap();
+        fs::write(&b, b"other").unwrap();
+        assert!(!same_file(&a, &b, &|| Ok(())).unwrap());
+        fs::copy(&a, &b).unwrap();
+        assert!(same_file(&a, &b, &|| Ok(())).unwrap());
+        assert!(same_file(&a, &b, &|| Err("Install canceled".into())).is_err());
+    }
+    #[test]
+    fn browser_import_checks_declared_ids() {
+        use serde_json::json;
+        for doc in [
+            json!({}),
+            json!({"workshopid":"123"}),
+            json!({"workshopid":123}),
+        ] {
+            assert!(check_workshop_id(&doc, "123").is_ok());
+        }
+        assert!(check_workshop_id(&json!({"workshopid":"321"}), "123").is_err());
     }
     #[test]
     fn nested_zip() {

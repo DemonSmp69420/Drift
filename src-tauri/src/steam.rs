@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 
-pub const APPS: [u32; 3] = [431960, 2003310, 672870];
+pub const WALLPAPER_ENGINE: u32 = 431960;
 const API: &str = "https://api.steampowered.com";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
@@ -14,12 +14,26 @@ pub struct Entry {
     pub author: String,
     pub size: u64,
     pub thumb: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub preview: String,
 }
 #[derive(Serialize, Default)]
 pub struct Page {
     items: Vec<Entry>,
     more: bool,
     warnings: Vec<String>,
+}
+pub(crate) fn tags(v: &Value) -> Vec<String> {
+    v["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["tag"].as_str())
+        .take(64)
+        .map(str::to_owned)
+        .collect()
 }
 fn number(v: &Value) -> u64 {
     v.as_u64().or_else(|| v.as_str()?.parse().ok()).unwrap_or(0)
@@ -52,6 +66,23 @@ fn parse(json: &Value, app: u32, page: u32, count: u32) -> Res<Page> {
                 title: v["title"].as_str().unwrap_or("Untitled").to_owned(),
                 author: number(&v["creator"]).to_string(),
                 size: number(&v["file_size"]),
+                tags: tags(v),
+                preview: v["previews"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["url"].as_str())
+                    .find(|url| {
+                        url.starts_with("https://")
+                            && reqwest::Url::parse(url).ok().is_some_and(|u| {
+                                u.host_str().is_some_and(|h| {
+                                    h.ends_with(".steamusercontent.com")
+                                        || h.ends_with(".steamstatic.com")
+                                }) && (u.path().ends_with(".mp4") || u.path().ends_with(".webm"))
+                            })
+                    })
+                    .unwrap_or(&thumb)
+                    .to_owned(),
                 thumb,
             })
         }
@@ -68,6 +99,8 @@ fn params(app: u32, query: &str, sort: u32, page: u32, count: u32) -> Vec<(&'sta
         ("numperpage", count.to_string()),
         ("filetype", "0".into()),
         ("return_metadata", "true".into()),
+        ("return_tags", "true".into()),
+        ("return_previews", "true".into()),
     ];
     if sort == 3 {
         pairs.push(("days", "7".into()))
@@ -79,7 +112,7 @@ fn params(app: u32, query: &str, sort: u32, page: u32, count: u32) -> Vec<(&'sta
 }
 
 const PUBLIC_ERROR: &str =
-    "Steam didn't return a readable public Workshop page. Retry later or use Install by link.";
+    "Steam didn't return a readable public Workshop page. Retry later or use Import link.";
 
 // Read only the JSON that Steam embeds for the public grid. Never run page scripts.
 fn public_page(html: &str, app: u32, page: u32) -> Res<Page> {
@@ -110,7 +143,6 @@ fn public_page(html: &str, app: u32, page: u32) -> Res<Page> {
         return Err(PUBLIC_ERROR.into());
     }
     let pages = number(&data["total_pages"]);
-    // In a combined search, smaller workshops can run out of pages first.
     if u64::from(page) > pages && pages != 0 {
         return Ok(Page::default());
     }
@@ -146,7 +178,14 @@ fn public_page(html: &str, app: u32, page: u32) -> Res<Page> {
     Ok(out)
 }
 
-async fn public_source(c: &Client, app: u32, query: &str, sort: u32, page: u32) -> Res<Page> {
+async fn public_source(
+    c: &Client,
+    app: u32,
+    query: &str,
+    sort: u32,
+    page: u32,
+    filters: &[String],
+) -> Res<Page> {
     let order = match sort {
         1 => "mostrecent",
         12 => "totaluniquesubscribers",
@@ -159,6 +198,9 @@ async fn public_source(c: &Client, app: u32, query: &str, sort: u32, page: u32) 
             ("browsesort", order.to_string()),
             ("p", page.to_string()),
         ]);
+    for (n, tag) in filters.iter().enumerate() {
+        request = request.query(&[(format!("requiredtags[{n}]"), tag)]);
+    }
     if sort == 3 {
         request = request.query(&[("days", "7")]);
     }
@@ -204,11 +246,19 @@ async fn source(
     sort: u32,
     page: u32,
     count: u32,
+    filters: &[String],
 ) -> Res<Page> {
     let response = c
         .get(format!("{API}/IPublishedFileService/QueryFiles/v1/"))
         .query(&[("key", key)])
         .query(&params(app, query, sort, page, count))
+        .query(
+            &filters
+                .iter()
+                .enumerate()
+                .map(|(n, t)| (format!("requiredtags[{n}]"), t))
+                .collect::<Vec<_>>(),
+        )
         .send()
         .await
         .map_err(|e| {
@@ -261,47 +311,36 @@ async fn authors(c: &Client, key: &str, results: &mut [Entry]) -> Option<()> {
     }
     Some(())
 }
-fn merge(pages: Vec<Page>) -> Page {
-    let mut out = Page::default();
-    for i in 0..pages
-        .iter()
-        .map(|p| p.items.len())
-        .max()
-        .unwrap_or_default()
-    {
-        for page in &pages {
-            if let Some(item) = page.items.get(i) {
-                out.items.push(item.clone())
-            }
-        }
-    }
-    out.more = pages.iter().any(|p| p.more);
-    out
-}
 pub async fn probe(key: &str) -> Res<()> {
     let c = Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "HTTP client unavailable")?;
-    source(&c, key, 431960, "", 3, 1, 1).await.map(|_| ())
+    source(&c, key, WALLPAPER_ENGINE, "", 3, 1, 1, &[])
+        .await
+        .map(|_| ())
 }
 #[tauri::command]
 pub async fn workshop(
     data: tauri::State<'_, crate::Data>,
     query: String,
-    app: u32,
     sort: u32,
     page: u32,
+    filters: Option<Vec<String>>,
 ) -> Res<Page> {
+    let filters = filters.unwrap_or_default();
+    if filters.len() > 3
+        || filters
+            .iter()
+            .any(|t| t.len() > 64 || t.chars().any(char::is_control))
+    {
+        return Err("Invalid Workshop tags.".into());
+    }
     let secret = data.secrets.lock().unwrap().key.clone();
     let key = secret.trim();
 
-    if !matches!(sort, 1 | 3 | 12)
-        || page == 0
-        || query.len() > 512
-        || app != 0 && !APPS.contains(&app)
-    {
+    if !matches!(sort, 1 | 3 | 12) || page == 0 || query.len() > 512 {
         return Err("Invalid Workshop filters".into());
     }
     let c = Client::builder()
@@ -309,30 +348,11 @@ pub async fn workshop(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "HTTP client unavailable")?;
-    let apps = if app == 0 { APPS.to_vec() } else { vec![app] };
-    let count = 24 / apps.len() as u32;
-    let replies = futures_util::future::join_all(apps.iter().map(|a| async {
-        if key.is_empty() {
-            public_source(&c, *a, &query, sort, page).await
-        } else {
-            source(&c, key, *a, &query, sort, page, count).await
-        }
-    }))
-    .await;
-    let mut warnings = vec![];
-    let mut pages = vec![];
-    for (a, result) in apps.iter().zip(replies) {
-        match result {
-            Ok(p) => pages.push(p),
-            Err(e) => warnings.push(format!("{a} · {e}")),
-        }
+    if key.is_empty() {
+        return public_source(&c, WALLPAPER_ENGINE, &query, sort, page, &filters).await;
     }
-    if pages.is_empty() {
-        return Err(warnings.remove(0));
-    }
-    let mut out = merge(pages);
-    out.warnings = warnings;
-    if !key.is_empty() && !out.items.is_empty() {
+    let mut out = source(&c, key, WALLPAPER_ENGINE, &query, sort, page, 24, &filters).await?;
+    if !out.items.is_empty() {
         authors(&c, key, &mut out.items).await;
     }
     Ok(out)
@@ -343,40 +363,42 @@ mod tests {
     use serde_json::json;
     #[test]
     fn public_results() {
-        let queries = json!({"queries":[{"queryKey":["workshop_browse",{"appid":672870}],
+        let queries = json!({"queries":[{"queryKey":["workshop_browse",{"appid":WALLPAPER_ENGINE}],
             "state":{"data":{"eresult":1,"current_page":1,"total_pages":2,
             "results":[{"publishedfileid":"12","creator":"88","title":"Rain"}],
             "creator_player_link_details":[{"public_data":{"steamid":"88","persona_name":"Sky"}}]}}}]});
         let root = json!({"renderContext":{"queryData":queries.to_string()}});
         let html = format!(r#"<script id="valve-ssr-data">{root}</script>"#);
-        let result = public_page(&html, 672870, 1).unwrap();
+        let result = public_page(&html, WALLPAPER_ENGINE, 1).unwrap();
         assert!(result.more);
         assert_eq!(result.items[0].author, "Sky");
-        assert!(public_page(&html, 431960, 1).is_err());
-        assert!(public_page(&html, 672870, 2).is_err());
-        assert!(public_page("rate limit", 672870, 1).is_err());
+        assert!(public_page(&html, 999, 1).is_err());
+        assert!(public_page(&html, WALLPAPER_ENGINE, 2).is_err());
+        assert!(public_page("rate limit", WALLPAPER_ENGINE, 1).is_err());
     }
     #[test]
-    fn blended() {
-        let pages=APPS.map(|a|parse(&json!({"response":{"total":32,"publishedfiledetails":[{"publishedfileid":"18446744073709551614","creator":"123","file_size":"42","consumer_appid":a},{"publishedfileid":5},{"result":9,"publishedfileid":"6"}]}}),a,1,8).unwrap());
-        let out = merge(pages.into());
+    fn excludes_other_apps_and_preserves_ids() {
+        let response = json!({"response":{"total":32,"publishedfiledetails":[
+            {"publishedfileid":"18446744073709551614","creator":"123","file_size":"42","consumer_appid":WALLPAPER_ENGINE},
+            {"publishedfileid":5,"consumer_appid":999},
+            {"result":9,"publishedfileid":"6"}
+        ]}});
+        let out = parse(&response, WALLPAPER_ENGINE, 1, 24).unwrap();
         assert!(out.more);
-        assert_eq!(out.items.len(), 6);
-        assert_eq!(out.items[2].app, 672870);
-        assert_eq!(out.items[3].app, 431960);
+        assert_eq!(out.items.len(), 1);
         assert_eq!(out.items[0].size, 42);
         assert_eq!(out.items[0].id, "18446744073709551614");
     }
     #[test]
     fn filters() {
-        for a in APPS {
-            for s in [1, 3, 12] {
-                let v: HashMap<_, _> = params(a, " blue sky ", s, 3, 24).into_iter().collect();
-                assert_eq!(v["appid"], a.to_string());
-                assert_eq!(v["search_text"], "blue sky");
-                assert_eq!(v["query_type"], s.to_string());
-                assert_eq!(v["page"], "3");
-            }
+        for s in [1, 3, 12] {
+            let v: HashMap<_, _> = params(WALLPAPER_ENGINE, " blue sky ", s, 3, 24)
+                .into_iter()
+                .collect();
+            assert_eq!(v["appid"], "431960");
+            assert_eq!(v["search_text"], "blue sky");
+            assert_eq!(v["query_type"], s.to_string());
+            assert_eq!(v["page"], "3");
         }
     }
     #[test]
@@ -393,7 +415,7 @@ mod tests {
     #[ignore = "contacts Steam without credentials"]
     fn unauthenticated() {
         let e = tauri::async_runtime::block_on(async {
-            source(&Client::new(), "", 431960, "", 3, 1, 1).await
+            source(&Client::new(), "", 431960, "", 3, 1, 1, &[]).await
         })
         .err()
         .unwrap();

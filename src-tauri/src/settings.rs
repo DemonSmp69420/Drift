@@ -1,4 +1,4 @@
-use crate::{Data, Res};
+use crate::{Data, Res, steam::WALLPAPER_ENGINE};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 use tauri::State;
@@ -35,9 +35,6 @@ impl Default for Preferences {
 pub struct Secrets {
     pub key: String,
     pub remembered: bool,
-    pub username: String,
-    pub password: String,
-    pub remember_login: bool,
     pub mirror: String,
     pub browser: String,
 }
@@ -45,11 +42,8 @@ pub struct Secrets {
 pub struct Status {
     configured: bool,
     remembered: bool,
-    account: bool,
-    remember_login: bool,
     mirror: String,
     browser: String,
-    depot: Option<String>,
     repkg: Option<String>,
 }
 impl Secrets {
@@ -57,13 +51,8 @@ impl Secrets {
         Status {
             configured: !self.key.is_empty(),
             remembered: self.remembered,
-            account: !self.username.is_empty(),
-            remember_login: self.remember_login,
             mirror: self.mirror.clone(),
             browser: self.browser.clone(),
-            depot: crate::bin("DepotDownloader")
-                .ok()
-                .map(|p| p.display().to_string()),
             repkg: crate::bin("RePKG").ok().map(|p| p.display().to_string()),
         }
     }
@@ -73,24 +62,15 @@ impl Secrets {
             .and_then(|b| protect(b, false).ok())
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
-        let (username, password) = fs::read(root.join("free-login.dpapi"))
-            .ok()
-            .and_then(|b| protect(b, false).ok())
-            .and_then(|b| serde_json::from_slice::<(String, String)>(&b).ok())
-            .unwrap_or_default();
         Self {
             mirror: prefs.mirror.clone(),
             browser: prefs.browser.clone(),
-            remember_login: !username.is_empty(),
-            username,
-            password,
             remembered: !key.is_empty(),
             key,
-            ..Self::default()
         }
     }
 }
-// Never send a stored key or password back to the WebView.
+// Never send a stored key back to the WebView.
 fn protect(mut input: Vec<u8>, encrypt: bool) -> Res<Vec<u8>> {
     if input.is_empty() || input.len() > 16384 {
         return Err("Invalid saved key".into());
@@ -147,13 +127,10 @@ fn checked(key: &str) -> Res<&str> {
 }
 #[derive(Deserialize)]
 pub struct Form {
+    pub(crate) choices: crate::features::Choices,
     pub key: String,
     pub forget: bool,
     pub remember: bool,
-    pub username: String,
-    pub password: String,
-    pub logout: bool,
-    pub remember_login: bool,
     pub mirror: String,
     pub browser: String,
     pub auto: bool,
@@ -169,23 +146,18 @@ pub fn save_settings(data: State<Data>, form: Form) -> Res<()> {
     } else {
         checked(&form.key)?.to_owned()
     };
-    let user = form.username.trim();
-    if !form.logout
-        && (user.is_empty() != form.password.is_empty()
-            || user.starts_with('-')
-            || form.password.contains(['\n', '\r']))
-    {
-        return Err("Provide both account name and password, or leave both blank.".into());
-    }
     let remember = form.remember && !key.is_empty();
     let mirror = form.mirror.trim().to_owned();
     let browser = form.browser.trim().to_owned();
     if !mirror.is_empty() {
-        crate::install::providers::endpoint(&mirror, "1", 431960, true)?;
+        crate::install::providers::endpoint(&mirror, "1", WALLPAPER_ENGINE, true)?;
     }
     if !browser.is_empty() {
-        crate::install::providers::endpoint(&browser, "1", 431960, false)?;
+        crate::install::providers::endpoint(&browser, "1", WALLPAPER_ENGINE, false)?;
     }
+    let accent = form.choices.accent;
+    let was_accent = data.profile.lock().unwrap().choices.accent;
+    crate::features::save_choices(&data, form.choices)?;
     let prefs = Preferences {
         mirror: mirror.clone(),
         browser: browser.clone(),
@@ -210,26 +182,24 @@ pub fn save_settings(data: State<Data>, form: Form) -> Res<()> {
     s.remembered = remember;
     s.browser = browser;
     s.mirror = mirror;
-    if form.logout {
-        s.username.clear();
-        s.password.clear()
-    } else if !user.is_empty() {
-        s.username = user.into();
-        s.password = form.password;
-    }
-    let login_path = data.root.join("free-login.dpapi");
-    let remember_login = form.remember_login && !s.username.is_empty();
-    if remember_login {
-        let bytes = serde_json::to_vec(&(&s.username, &s.password)).map_err(|e| e.to_string())?;
-        write(&data.root, "free-login.dpapi", &protect(bytes, true)?)?;
-    } else if login_path.exists() {
-        fs::remove_file(login_path).map_err(|e| e.to_string())?;
-    }
-    s.remember_login = remember_login;
     drop(s);
     let mut e = data.engine.lock().unwrap();
     e.auto = form.auto;
     e.eco = form.eco;
+    let id = e.active.get(&e.last).map(|r| r.id.clone());
+    drop(e);
+    if was_accent != accent {
+        let thumb = data
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|i| Some(&i.id) == id.as_ref())
+            .and_then(|i| i.thumb.clone());
+        if !accent || thumb.is_some() {
+            crate::platform::accent(&data, if accent { thumb.as_deref() } else { None })?;
+        }
+    }
     Ok(())
 }
 #[tauri::command]
@@ -259,25 +229,32 @@ pub fn open_steam() -> Res<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn open_provider(
-    data: State<Data>,
-    item: crate::steam::Entry,
-    custom: bool,
-    assisted: Option<bool>,
-) -> Res<()> {
-    crate::install::providers::validate_entry(&item)?;
-    let url = if assisted == Some(true) && item.app == 431960 {
-        "https://manifestdex.com/workshop/431960".to_string()
-    } else if custom {
-        let template = data.secrets.lock().unwrap().browser.clone();
-        crate::install::providers::endpoint(&template, &item.id, item.app, false)?.to_string()
-    } else {
-        format!(
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Workshop,
+    Downloader,
+    Custom,
+}
+
+fn provider_url(item: &crate::steam::Entry, provider: Provider, custom: &str) -> Res<String> {
+    crate::install::providers::validate_entry(item)?;
+    match provider {
+        Provider::Workshop => Ok(format!(
             "https://steamcommunity.com/sharedfiles/filedetails/?id={}",
             item.id
-        )
-    };
+        )),
+        // Human-operated website. Never send an item, a key or a session token.
+        Provider::Downloader => Ok("https://steamworkshopdownloader.net/".into()),
+        Provider::Custom => {
+            Ok(crate::install::providers::endpoint(custom, &item.id, item.app, false)?.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+pub fn open_provider(data: State<Data>, item: crate::steam::Entry, provider: Provider) -> Res<()> {
+    let url = provider_url(&item, provider, &data.secrets.lock().unwrap().browser)?;
     let url = windows::core::HSTRING::from(url);
     let result = unsafe { ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL) };
     if result.0 as isize <= 32 {
@@ -288,6 +265,34 @@ pub fn open_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_handoff() {
+        let mut item = crate::steam::Entry {
+            id: "3567295052".into(),
+            app: WALLPAPER_ENGINE,
+            title: String::new(),
+            author: String::new(),
+            size: 0,
+            tags: vec![],
+            preview: String::new(),
+            thumb: String::new(),
+        };
+        let custom = "https://example.org/{publishedfileid}";
+        assert_eq!(
+            provider_url(&item, Provider::Downloader, custom).unwrap(),
+            "https://steamworkshopdownloader.net/"
+        );
+        assert_eq!(
+            provider_url(&item, Provider::Workshop, custom).unwrap(),
+            "https://steamcommunity.com/sharedfiles/filedetails/?id=3567295052"
+        );
+        assert_eq!(
+            provider_url(&item, Provider::Custom, custom).unwrap(),
+            "https://example.org/3567295052"
+        );
+        item.app = 999;
+        assert!(provider_url(&item, Provider::Downloader, custom).is_err());
+    }
     #[test]
     fn key_format() {
         assert!(checked("not a key").is_err());

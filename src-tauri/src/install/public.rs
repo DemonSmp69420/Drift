@@ -1,5 +1,5 @@
 //! Resolve public downloads from Steam's own item details. Never accept a
-//! download URL from the webview or use a preview as the project.
+//! URL from a listing as a trusted download or use a preview as the project.
 use super::*;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde_json::Value;
@@ -88,6 +88,8 @@ fn details(client: &Client, ids: &[&str]) -> Res<Vec<Value>> {
     });
     Ok(std::mem::take(list))
 }
+pub(super) const WRONG_APP: &str =
+    "This item belongs to a different Workshop. Paste a Wallpaper Engine link or ID.";
 fn matches_item(v: &Value, i: &Entry) -> bool {
     v["publishedfileid"] == i.id && v["consumer_app_id"] == i.app
 }
@@ -103,6 +105,58 @@ fn cdn(v: &Value) -> Option<Url> {
             || host == "steamuserimages-a.akamaihd.net")
         && Some(url.as_str()) != v["preview_url"].as_str())
     .then_some(url)
+}
+// A pasted URL is scoped to one import and never saved in settings.
+pub(super) fn archive_url(link: &str) -> Res<Url> {
+    let link = link.trim();
+    const ERROR: &str = "Paste a direct HTTPS ZIP link without login details.";
+    if link.len() > 8192 || link.chars().any(|c| c.is_control() || c == '\\') {
+        return Err(ERROR.into());
+    }
+    let mut url = Url::parse(link).map_err(|_| ERROR)?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !url.domain().is_some_and(|h| {
+            h.contains('.') && !h.ends_with(".local") && !h.ends_with(".localhost")
+        })
+    {
+        return Err(ERROR.into());
+    }
+    url.set_fragment(None);
+    Ok(url)
+}
+
+// Only consider explicit GitHub release ZIPs in public descriptions. Never
+// request arbitrary URLs found in a Workshop item's text.
+fn release_zip(v: &Value) -> Option<Url> {
+    let text = v["description"].as_str()?;
+    text.split("https://github.com/").skip(1).find_map(|tail| {
+        let path = tail
+            .split(|c: char| c.is_whitespace() || "[]()<>\"'?#".contains(c))
+            .next()?
+            .trim_end_matches(['.', ',']);
+        let parts: Vec<_> = path.split('/').collect();
+        if parts.len() != 6
+            || parts[2] != "releases"
+            || !matches!(
+                (parts[3], parts[4]),
+                ("download", _) | ("latest", "download")
+            )
+            || !parts[5].to_ascii_lowercase().ends_with(".zip")
+            || parts.iter().any(|p| {
+                p.is_empty()
+                    || p.starts_with('.')
+                    || !p
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c))
+            })
+        {
+            return None;
+        }
+        Url::parse(&format!("https://github.com/{path}")).ok()
+    })
 }
 fn repositories(v: &Value) -> Vec<String> {
     let mut out = vec![];
@@ -184,14 +238,16 @@ pub(crate) fn lookup(items: Option<Vec<Entry>>) -> Res<Vec<Listing>> {
             };
             i.clone()
         } else {
-            if !known || v["consumer_app_id"] != 431960 {
+            if !known || v["consumer_app_id"] != WALLPAPER_ENGINE {
                 continue;
             }
             Entry {
                 id: id.into(),
-                app: 431960,
+                app: WALLPAPER_ENGINE,
                 title: v["title"].as_str().unwrap_or("Workshop wallpaper").into(),
                 author: pin(id, &repos).unwrap().0.split('/').next().unwrap().into(),
+                tags: crate::steam::tags(&v),
+                preview: String::new(),
                 thumb: v["preview_url"]
                     .as_str()
                     .filter(|s| s.starts_with("https://"))
@@ -207,7 +263,7 @@ pub(crate) fn lookup(items: Option<Vec<Entry>>) -> Res<Vec<Listing>> {
             "steam"
         } else if known {
             "creator"
-        } else if !repos.is_empty() {
+        } else if !repos.is_empty() || release_zip(&v).is_some() {
             "candidate"
         } else {
             "none"
@@ -224,15 +280,23 @@ fn download(task: &Task, dir: &Path, url: Url) -> Res<()> {
     fs::create_dir(dir).map_err(|e| e.to_string())?;
     providers::receive(url, dir, true, |p| {
         task.check()?;
-        task.emit("Downloading wallpaper…", p, false);
+        task.emit("Downloading wallpaper…", p);
         Ok(())
     })
 }
 pub(super) fn acquire(task: &Task, item: &Entry, stage: &Path) -> Res<Option<PathBuf>> {
-    task.emit("Checking public Workshop files…", None, false);
+    task.emit("Checking public Workshop files…", None);
     let c = client()?;
     let list = details(&c, &[&item.id])?;
     task.check()?;
+    // A pasted item ID carries no app ID. Verify Steam's response before
+    // considering any other provider for it.
+    if list
+        .iter()
+        .any(|v| v["publishedfileid"] == item.id && v["consumer_app_id"] != WALLPAPER_ENGINE)
+    {
+        return Err(WRONG_APP.into());
+    }
     let Some(v) = list.iter().find(|v| matches_item(v, item)) else {
         return Ok(None);
     };
@@ -246,11 +310,7 @@ pub(super) fn acquire(task: &Task, item: &Entry, stage: &Path) -> Res<Option<Pat
     if selected.is_none() {
         for repo in &repos {
             task.check()?;
-            task.emit(
-                "Matching the creator’s project to this Workshop ID…",
-                None,
-                false,
-            );
+            task.emit("Matching the creator’s project to this Workshop ID…", None);
             let Ok(response) = c
                 .get(format!(
                     "https://raw.githubusercontent.com/{repo}/HEAD/project.json"
@@ -267,26 +327,44 @@ pub(super) fn acquire(task: &Task, item: &Entry, stage: &Path) -> Res<Option<Pat
             }
         }
     }
+    // Prefer an ID-matched source tree over links to dependencies in credits.
     let Some((repo, rev)) = selected else {
+        if let Some(url) = release_zip(v) {
+            return archive(task, item, stage, url).map(Some);
+        }
         return Ok(None);
     };
     let url = Url::parse(&format!("https://codeload.github.com/{repo}/zip/{rev}"))
         .map_err(|_| "Invalid creator link.")?;
-    download(task, &dir, url)?;
-    task.emit("Verifying Workshop ID and project files…", None, false);
-    let root = normalize::stage_local(&dir.join("wallpaper.zip"), stage, &|| task.check())?;
-    verified_root(&root, &item.id).map(Some)
+    archive(task, item, stage, url).map(Some)
 }
-fn verified_root(root: &Path, id: &str) -> Res<PathBuf> {
-    let mut paths = fs::read_dir(root).map_err(|e| e.to_string())?;
-    let folder = paths
-        .next()
-        .and_then(Result::ok)
-        .ok_or("Empty creator archive.")?
-        .path();
-    if paths.next().is_some() || !folder.is_dir() {
-        return Err("Unexpected project layout.".into());
+pub(super) fn archive(task: &Task, item: &Entry, stage: &Path, url: Url) -> Res<PathBuf> {
+    let dir = stage.join("creator");
+    task.emit("Downloading creator ZIP…", None);
+    download(task, &dir, url)?;
+    let zip = dir.join("wallpaper.zip");
+    if !zip.is_file() {
+        return Err("This link did not return a ZIP archive.".into());
     }
+    task.emit("Verifying Workshop ID and project files…", None);
+    let root = normalize::stage_local(&zip, stage, &|| task.check())?;
+    verified_root(&root, &item.id)
+}
+pub(super) fn verified_root(root: &Path, id: &str) -> Res<PathBuf> {
+    let folder = if root.join("project.json").is_file() {
+        root.to_path_buf()
+    } else {
+        let mut paths = fs::read_dir(root).map_err(|e| e.to_string())?;
+        let folder = paths
+            .next()
+            .and_then(Result::ok)
+            .ok_or("Empty creator archive.")?
+            .path();
+        if paths.next().is_some() || !folder.is_dir() {
+            return Err("Unexpected project layout.".into());
+        }
+        folder
+    };
     let found = identify(&folder)?;
     if !found.root
         || !project(&found.json, id)
@@ -300,6 +378,54 @@ fn verified_root(root: &Path, id: &str) -> Res<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn creator_zip_sources() {
+        for bad in [
+            "http://example.com/file.zip",
+            "https://localhost/x",
+            "https://127.0.0.1/a",
+            "https://u:p@example.com/x",
+            "file:///C:/x",
+        ] {
+            assert!(archive_url(bad).is_err());
+        }
+        assert!(archive_url("https://example.com/wallpaper.zip").is_ok());
+        for path in [
+            "releases/download/v2/project.zip",
+            "releases/latest/download/assets.ZIP",
+        ] {
+            let url = format!("https://github.com/user/repo/{path}");
+            let data = json!({"description":format!("[url={url}]project[/url]")});
+            assert_eq!(release_zip(&data).unwrap().as_str(), url.as_str());
+        }
+        for link in [
+            "https://github.com.invalid/a/b/releases/download/v1/x.zip",
+            "https://github.com/a/b/releases/download/v1/x.zip.exe",
+            "https://example.com/a.zip",
+        ] {
+            assert!(release_zip(&json!({"description":link})).is_none());
+        }
+    }
+    #[test]
+    fn archive_layouts_and_wrong_item() {
+        for nested in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = if nested {
+                temp.path().join("creator")
+            } else {
+                temp.path().to_path_buf()
+            };
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("project.json"),
+                r#"{"workshopid":"42","file":"index.html"}"#,
+            )
+            .unwrap();
+            fs::write(dir.join("index.html"), "test").unwrap();
+            assert_eq!(verified_root(temp.path(), "42").unwrap(), dir);
+            assert!(verified_root(temp.path(), "43").is_err());
+        }
+    }
     #[test]
     fn exact_matches_only() {
         assert!(project(&json!({"workshopid":42,"file":"index.html"}), "42"));

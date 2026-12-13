@@ -22,11 +22,7 @@ $mpv = Get-VerifiedArchive 'mpv.7z' 'https://github.com/shinchiro/mpv-winbuild-c
 tar.exe -xf $mpv -C $cache mpv.exe
 if ($LASTEXITCODE) { throw 'Could not unpack mpv with Windows tar' }
 Copy-Item "$cache/mpv.exe" "$root/mpv-$triple.exe" -Force
-$depot = Get-VerifiedArchive 'Depot.zip' 'https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-windows-x64.zip' '41C9E9F0DF54B3AD02E67A11726756E5C73283BD7C2E1B04ACFA5AE4C2ED3767'
 $pkg = Get-VerifiedArchive 'RePKG.zip' 'https://github.com/notscuffed/repkg/releases/download/v0.4.0-alpha/RePKG.zip' 'ABE653915793C86E6D65DC6B4FDA0563BB396EC2945D91CFD127FE8DDA6B684A'
-foreach ($tool in @('DepotDownloader','RePKG')) {
-    $archive = if ($tool -eq 'RePKG') { $pkg } else { $depot }
-    tar.exe -xf $archive -C $cache "$tool.exe"
-    if ($LASTEXITCODE) { throw "Could not unpack $tool" }
-    Copy-Item "$cache/$tool.exe" "$root/$tool-$triple.exe" -Force
-}
+tar.exe -xf $pkg -C $cache RePKG.exe
+if ($LASTEXITCODE) { throw 'Could not unpack RePKG' }
+Copy-Item "$cache/RePKG.exe" "$root/RePKG-$triple.exe" -Force

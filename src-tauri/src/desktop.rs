@@ -146,6 +146,9 @@ fn layer() -> Res<(HWND, Option<HWND>)> {
     }
 }
 pub fn attach(hwnd: HWND, s: &Screen) -> Res<()> {
+    attach_with_fade(hwnd, s, false)
+}
+pub(crate) fn attach_with_fade(hwnd: HWND, s: &Screen, fade: bool) -> Res<()> {
     let (parent, icons) = layer()?;
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -157,7 +160,7 @@ pub fn attach(hwnd: HWND, s: &Screen) -> Res<()> {
         let mut ex = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_APPWINDOW.0)
             | WS_EX_TOOLWINDOW.0
             | WS_EX_NOACTIVATE.0;
-        if icons.is_some() {
+        if icons.is_some() || fade {
             ex |= WS_EX_LAYERED.0
         }
         SetWindowLongW(hwnd, GWL_EXSTYLE, ex as _);
@@ -165,8 +168,8 @@ pub fn attach(hwnd: HWND, s: &Screen) -> Res<()> {
         if GetParent(hwnd).ok() != Some(parent) {
             return Err("Could not attach to Explorer".into());
         }
-        if icons.is_some() {
-            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)
+        if icons.is_some() || fade {
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), if fade { 0 } else { 255 }, LWA_ALPHA)
                 .map_err(|e| e.to_string())?;
         }
         let mut pt = POINT { x: s.x, y: s.y };
@@ -188,7 +191,7 @@ pub fn attach(hwnd: HWND, s: &Screen) -> Res<()> {
         Ok(())
     }
 }
-fn host(s: Screen) -> Res<isize> {
+fn host(s: Screen, fade: bool) -> Res<isize> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || unsafe {
         let h = match CreateWindowExW(
@@ -211,7 +214,7 @@ fn host(s: Screen) -> Res<isize> {
                 return;
             }
         };
-        let result = attach(h, &s).map(|_| h.0 as isize);
+        let result = attach_with_fade(h, &s, fade).map(|_| h.0 as isize);
         let failed = result.is_err();
         if tx.send(result).is_err() || failed {
             let _ = DestroyWindow(h);
@@ -242,7 +245,10 @@ pub struct Player {
 }
 impl Player {
     pub fn start(exe: &Path, file: &Path, s: Screen) -> Res<Self> {
-        let hwnd = host(s)?;
+        Self::start_with_fade(exe, file, s, false)
+    }
+    pub(crate) fn start_with_fade(exe: &Path, file: &Path, s: Screen, fade: bool) -> Res<Self> {
+        let hwnd = host(s, fade)?;
         let pipe = format!(r"\\.\pipe\drift-{}-{hwnd}", std::process::id());
         let child = Command::new(exe)
             .args([
@@ -355,6 +361,29 @@ impl Player {
             let cmd = serde_json::json!({"command":["set_property","volume",level]});
             pipe.write_all(format!("{cmd}\n").as_bytes())?;
             self.volume = level;
+        }
+        Ok(())
+    }
+    pub(crate) fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+    pub(crate) fn adjust(
+        &self,
+        speed: f64,
+        brightness: i32,
+        saturation: i32,
+        fit: &str,
+    ) -> std::io::Result<()> {
+        let mut pipe = OpenOptions::new().read(true).write(true).open(&self.pipe)?;
+        use serde_json::json;
+        for (name, value) in [
+            ("speed", json!(speed)),
+            ("brightness", json!(brightness)),
+            ("saturation", json!(saturation)),
+            ("keepaspect", json!(fit != "stretch")),
+            ("panscan", json!(if fit == "cover" { 1.0 } else { 0.0 })),
+        ] {
+            writeln!(pipe, "{}", json!({"command":["set_property",name,value]}))?;
         }
         Ok(())
     }

@@ -41,7 +41,7 @@ pub(crate) fn endpoint(template: &str, id: &str, app: u32, mirror: bool) -> Res<
     Ok(u)
 }
 pub(crate) fn validate_entry(item: &Entry) -> Res<()> {
-    if !APPS.contains(&item.app)
+    if item.app != WALLPAPER_ENGINE
         || item
             .id
             .parse::<u64>()
@@ -55,109 +55,31 @@ pub(crate) fn validate_entry(item: &Entry) -> Res<()> {
     }
     Ok(())
 }
-enum Strategy {
-    Depot,
-    Mirror,
-}
-fn strategy(app: u32) -> Res<Strategy> {
-    match app {
-        2003310 | 672870 => Ok(Strategy::Depot),
-        431960 => Ok(Strategy::Mirror),
-        _ => Err("Unknown Workshop source.".into()),
-    }
-}
-fn access_failure(e: &str) -> bool {
-    e.starts_with("Access denied")
-        || e.starts_with("No accessible Workshop")
-        || e.starts_with("Anonymous download failed")
-}
-fn free_attempts<F>(credentials: Option<(String, String)>, mut try_once: F) -> Res<()>
-where
-    F: FnMut(Option<(&str, &str)>) -> Res<()>,
-{
-    match try_once(None) {
-        Err(reason) if access_failure(&reason) => {
-            let Some((user, password)) = credentials else {
-                return Err("Steam refused anonymous access or did not return a manifest. Add a free Steam login in Settings and retry, or import a file.".into());
-            };
-            try_once(Some((&user, &password)))
-        }
-        result => result,
-    }
-}
 pub(super) fn acquire(task: &Task, i: &Entry, staging: &Path) -> Res<PathBuf> {
     let data = task.app.state::<Data>();
     let public_error = match public::acquire(task, i, staging) {
         Ok(Some(dir)) => return Ok(dir),
         Ok(None) => None,
-        Err(e) if e.contains("canceled") => return Err(e),
+        Err(e) if e == public::WRONG_APP || e.contains("canceled") => return Err(e),
         Err(e) => Some(e),
     };
     task.check()?;
-    match strategy(i.app)? {
-        Strategy::Depot => {
-            let creds = {
-                let s = data.secrets.lock().unwrap();
-                (!s.username.is_empty() && !s.password.is_empty())
-                    .then(|| (s.username.clone(), s.password.clone()))
-            };
-            let exe = bin("DepotDownloader")?;
-            let mut payload = PathBuf::new();
-            free_attempts(creds, |login| {
-                task.check()?;
-                let dir = staging.join(if login.is_some() {
-                    "account"
-                } else {
-                    "anonymous"
-                });
-                fs::create_dir(&dir).map_err(|e| e.to_string())?;
-                let mut cmd = Command::new(&exe);
-                cmd.current_dir(&data.root)
-                    .arg("-app")
-                    .arg(i.app.to_string())
-                    .arg("-pubfile")
-                    .arg(&i.id)
-                    .arg("-dir")
-                    .arg(&dir);
-                // In DepotDownloader 3.4 omitting -username selects anonymous mode.
-                let password = if let Some((user, password)) = login {
-                    task.emit("Retrying with your Steam account…", None, false);
-                    cmd.arg("-username").arg(user);
-                    password
-                } else {
-                    task.emit("Connecting anonymously to Steam…", None, false);
-                    ""
-                };
-                run(task, &mut cmd, password, false)?;
-                let mut downloaded = Vec::new();
-                files(&dir, &mut downloaded, 0)?;
-                if downloaded.is_empty() {
-                    return Err(
-                        "No accessible Workshop files. Check the item and your login.".into(),
-                    );
-                }
-                payload = dir;
-                Ok(())
-            })?;
-            Ok(payload)
-        }
-        Strategy::Mirror => {
-            let template = data.secrets.lock().unwrap().mirror.clone();
-            if template.is_empty() {
-                return Err(public_error.unwrap_or_else(||"No direct file or matching creator project was found. Try an assisted download or import a local copy.".into()));
-            }
-            let url = endpoint(&template, &i.id, i.app, true)?;
-            let dir = staging.join("mirror");
-            fs::create_dir(&dir).map_err(|e| e.to_string())?;
-            task.emit("Contacting your mirror…", None, false);
-            receive(url, &dir, false, |progress| {
-                task.check()?;
-                task.emit("Receiving wallpaper…", progress, false);
-                Ok(())
-            })?;
-            Ok(dir)
-        }
+    let template = data.secrets.lock().unwrap().mirror.clone();
+    if template.is_empty() {
+        return Err(public_error.unwrap_or_else(|| {
+            "No direct file or matching creator project was found. Try a browser download or import a local copy.".into()
+        }));
     }
+    let url = endpoint(&template, &i.id, i.app, true)?;
+    let dir = staging.join("mirror");
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    task.emit("Contacting your mirror…", None);
+    receive(url, &dir, false, |progress| {
+        task.check()?;
+        task.emit("Receiving wallpaper…", progress);
+        Ok(())
+    })?;
+    Ok(dir)
 }
 fn format(bytes: &[u8]) -> Res<&'static str> {
     if bytes.starts_with(b"PK\x03\x04") {
@@ -187,12 +109,23 @@ pub(super) fn receive(
     public: bool,
     mut progress: impl FnMut(Option<f32>) -> Res<()>,
 ) -> Res<()> {
+    // Creator links only follow same-origin redirects or GitHub's asset CDN.
+    let origin = url.origin();
+    let github = url.host_str() == Some("github.com");
     // A dedicated client never carries Steam keys, cookies, or account credentials.
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(if public { 600 } else { 120 }))
+        .timeout(Duration::from_secs(1800))
+        .referer(false)
         .redirect(Policy::custom(move |a| {
-            if public
+            let github_asset = github
+                && a.url().scheme() == "https"
+                && a.url().port().is_none()
+                && matches!(
+                    a.url().host_str(),
+                    Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+                );
+            if (public && a.url().origin() != origin && !github_asset)
                 || a.previous().len() >= 5
                 || !matches!(a.url().scheme(), "http" | "https")
                 || a.url().password().is_some()
@@ -217,6 +150,9 @@ pub(super) fn receive(
     })?;
     match res.status().as_u16() {
         200 => (),
+        300..=399 => {
+            return Err("Redirect blocked. Paste the final HTTPS file link.".into());
+        }
         429 => {
             let wait = res
                 .headers()
@@ -275,31 +211,20 @@ pub(super) fn receive(
 mod tests {
     use super::*;
     #[test]
-    fn routes_and_fallback() {
-        assert!(matches!(strategy(431960), Ok(Strategy::Mirror)));
-        for app in [2003310, 672870] {
-            assert!(matches!(strategy(app), Ok(Strategy::Depot)))
-        }
-        let mut order = vec![];
-        free_attempts(Some(("user".into(), "test".into())), |login| {
-            order.push(login.is_some());
-            if login.is_none() {
-                Err("Access denied".into())
-            } else {
-                Ok(())
-            }
-        })
-        .unwrap();
-        assert_eq!(order, [false, true]);
-        let mut n = 0;
-        assert!(
-            free_attempts(Some(("user".into(), "test".into())), |_| {
-                n += 1;
-                Err("Install canceled".into())
-            })
-            .is_err()
-        );
-        assert_eq!(n, 1);
+    fn only_wallpaper_engine_entries() {
+        let mut entry = Entry {
+            app: WALLPAPER_ENGINE,
+            id: "42".into(),
+            title: String::new(),
+            author: String::new(),
+            tags: vec![],
+            preview: String::new(),
+            thumb: String::new(),
+            size: 0,
+        };
+        assert!(validate_entry(&entry).is_ok());
+        entry.app = 999;
+        assert!(validate_entry(&entry).is_err());
     }
     #[test]
     fn templates() {

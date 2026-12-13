@@ -2,9 +2,9 @@
 
 For a selection of creator-hosted Workshop projects, choose **Workshop → Direct installs**. See [download options](WORKSHOP.md).
 
-Open **Workshop** to browse public wallpapers with no Steam key or sign-in. Enter a title or keyword and press **Search**. Choose a source or keep all three. Popular covers seven days. Recent and Most subscribed are also available. Results are interleaved by source.
+Open **Workshop** to browse public wallpapers with no Steam key or sign-in. Enter a title or keyword and press **Search**. Popular covers seven days. Recent and Most subscribed are also available. All results come from the Wallpaper Engine Workshop.
 
-Drift reads Steam Community’s public page data. Steam can change the page format, filter items or limit requests. If search fails, retry later or use **Install by link**. [Download access](WORKSHOP.md) is separate from search.
+Drift reads Steam Community’s public page data. Steam can change the page format, filter items or limit requests. If search fails, retry later or use **Import link**. [Download access](WORKSHOP.md) is separate from search.
 
 ## Optional Web API search
 
@@ -27,5 +27,5 @@ To replace a key, paste a new one, test and save. **Forget key → Save settings
 
 - **Key rejected** — check that you copied the Web API key for your account. Passwords, Steam Guard codes and Workshop IDs cannot be used here.
 - **Network error or rate limit** — wait and retry. Check whether the official Steam page loads in your browser.
-- **Search works but a download fails** — choose **Options** for an assisted download or local import in Wallpaper Engine listings. For Wallpaper Alive and ScreenPlay, use **Settings → Downloads → Free Steam login** after anonymous access fails. See [provider details](WORKSHOP.md).
+- **Search works but a download fails** — choose **Browser → Copy link & open** to try a browser download or **Import file** for a local copy. See [provider details](WORKSHOP.md).
 - **Can’t find Drift after closing the window** — expand the notification area using the hidden icons arrow, or open Drift again. The same process reopens the library. To stop everything, right-click the tray icon and choose **Quit**.

@@ -471,11 +471,6 @@ input {
   width: 370px;
   z-index: 4;
 }
-.transfer input {
-  background: var(--bg);
-  border-radius: 8px;
-  padding: 6px 12px;
-}
 .transfer progress {
   height: 7px;
   width: 100%;
@@ -716,7 +711,6 @@ header .picker small {
   .search,
   .modes,
   .eyebrow,
-  .access,
   .connect,
   .emblem,
   .count
@@ -744,7 +738,6 @@ header:after {
   button:not(.art, .icon, nav button, .modes button, .link, .speaker),
   .volume-control,
   .eyebrow,
-  .access,
   .connect,
   .emblem,
   [role="dialog"],
@@ -819,9 +812,7 @@ button:focus-visible,
   height: 34px;
 }
 .row-title,
-.keyrow,
-.fields,
-.access summary {
+.keyrow {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -848,14 +839,12 @@ button:focus-visible,
   color: var(--ink);
   user-select: text;
 }
-.keyrow .field,
-.fields .field {
+.keyrow .field {
   flex: 1;
   min-width: 0;
   margin: 0;
 }
-.field input,
-.transfer input {
+.field input {
   border: 1px solid transparent;
   background:
     linear-gradient(var(--bg), var(--bg)) padding-box,
@@ -867,8 +856,7 @@ button:focus-visible,
   margin: 0;
   font-size: 13px;
 }
-.field input:focus,
-.transfer input:focus {
+.field input:focus {
   outline: 1px dashed var(--muted);
 }
 [role="dialog"] .line {
@@ -888,28 +876,6 @@ button:focus-visible,
   text-decoration: underline;
   color: var(--sub);
   padding: 5px 0 5px 12px;
-}
-.access {
-  padding: 13px 14px;
-  background: var(--soft);
-  border-radius: 12px;
-  margin-top: 18px;
-}
-.access summary {
-  font-size: 13px;
-  cursor: pointer;
-  list-style: none;
-  font-weight: 600;
-}
-.access summary small {
-  margin-left: auto;
-}
-.access[open] summary svg {
-  transform: rotate(180deg);
-}
-.access p {
-  font-size: 13px;
-  margin: 12px 0;
 }
 .actions {
   margin-top: 20px;
@@ -968,7 +934,6 @@ button:focus-visible,
   .tabs {
     margin: 10px 0;
   }
-  .access,
   .actions {
     margin-top: 12px;
   }
@@ -1101,7 +1066,6 @@ button.primary,
 button.mini,
 label.picker,
 select,
-.access summary,
 .tabs button,
 .volume-value,
 .pill,
@@ -1129,13 +1093,42 @@ header small {
   font-size: 10px;
   letter-spacing: 0.14em;
 }
-/* Shared manual import and Workshop fallback */
-.import-body p {
-  font-size: 14px;
+.import-page {
+  max-width: 640px;
+  margin: clamp(18px, 8vh, 100px) auto 0;
 }
-.import-body input[readonly] {
-  user-select: all;
-  text-overflow: ellipsis;
+.import-page h2 {
+  font-family: var(--display-face);
+  text-align: center;
+}
+.import-page > small {
+  display: block;
+  text-align: center;
+  line-height: 1.6;
+}
+.import-page .dropzone,
+.link-import {
+  min-height: 250px;
+  margin-top: 24px;
+  padding: clamp(24px, 5vw, 48px);
+  border-radius: 18px;
+}
+.link-import .field {
+  font-size: 14px;
+  font-weight: 550;
+}
+.link-import input {
+  font-weight: 400;
+  margin-top: 9px;
+  height: 44px;
+}
+.link-import .primary {
+  width: 100%;
+}
+.import-icon {
+  width: 28px;
+  height: 28px;
+  margin: auto;
 }
 .dropzone {
   position: relative;
@@ -1176,20 +1169,6 @@ header small {
   height: 28px;
   margin-bottom: 5px;
 }
-.visible-select {
-  position: static;
-  opacity: 1;
-  display: block;
-  width: 100%;
-  background:
-    linear-gradient(var(--bg), var(--bg)) padding-box,
-    var(--rim) border-box;
-  border: 1px solid transparent;
-  color: var(--ink);
-  border-radius: 9px;
-  padding: 10px 12px;
-  margin-top: 6px;
-}
 .tools-status {
   margin-top: 18px;
 }
@@ -1213,22 +1192,296 @@ header small {
   }
 }
 
-.assisted-download {
+.browser-download {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  margin-top: 16px;
-  padding: 16px;
-  border-radius: 15px;
+  margin-top: 18px;
+}
+[role="dialog"] .browser-download p,
+[role="dialog"] .browser-download .line {
+  margin: 0;
+}
+.browser-download input[readonly] {
+  user-select: all;
+}
+.browser-download .link {
+  padding: 0;
+}
+.browser-download small {
+  line-height: 1.5;
+}
+.zip-option summary {
+  margin-top: 14px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--sub);
+}
+.link-import {
   border: 1px solid transparent;
   background:
     linear-gradient(var(--panel), var(--panel)) padding-box,
     var(--rim) border-box;
 }
-.import-body .assisted-download p {
-  margin: 0;
+.zip-option small {
+  line-height: 1.5;
+}
+[role="dialog"] fieldset {
+  min-width: 0;
+}
+@media (max-width: 1210px) {
+  header small {
+    display: none;
+  }
+  header .brand {
+    margin-right: 16px;
+  }
+  nav button {
+    padding: 0 9px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 1080px) {
+  header nav svg,
+  header .modes button span {
+    display: none;
+  }
+  header nav button {
+    padding: 0 8px;
+  }
+}
+@media (max-width: 920px) {
+  header {
+    padding: 0 2%;
+  }
+  header nav button {
+    padding: 0 6px;
+  }
+  header .brand {
+    margin-right: 10px;
+  }
+  header .picker > svg:first-child {
+    display: none;
+  }
+  header .modes button {
+    padding: 0 6px;
+  }
+  header .ml-auto {
+    gap: 6px;
+  }
+}
+
+/* Library tools use the existing monochrome gradient and native focus styles. */
+.thumbnail,
+.thumbnail video,
+.thumbnail img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.thumbnail img[src="/drift.svg"] {
+  margin: auto;
+}
+.library-bar button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--reverse);
+}
+.release,
+.metrics {
+  padding: 12px 16px;
+  margin: 0 0 18px;
+  border-radius: 14px;
+  background: var(--soft);
   font-size: 13px;
+}
+.metrics {
+  margin: 18px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.metrics .row-title {
+  margin: 10px 0;
+}
+.panel-fields,
+.storage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 15px;
+  margin-top: 20px;
+  font-size: 14px;
+}
+.panel-fields small,
+.storage small,
+.sections ~ form small {
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+}
+.storage {
+  gap: 7px;
+}
+.storage .flex {
+  margin: 4px 0;
+}
+.update-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+.look-preview {
+  width: 100%;
+  height: 160px;
+  object-fit: cover;
+  border-radius: 13px;
+  background: #070708;
+}
+.adjust-line {
+  display: grid;
+  grid-template-columns: 100px 1fr 50px;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+}
+.adjust-line input {
+  width: 100%;
+  cursor: pointer;
+}
+.adjust-line output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   color: var(--sub);
 }
-.assisted-download small {
-  line-height: 1.5;
+select.native,
+input.native {
+  display: block;
+  position: static;
+  opacity: 1;
+  width: auto;
+  height: 36px;
+  max-width: 100%;
+  padding: 0 10px;
+  color: var(--ink);
+  font-size: 13px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background:
+    linear-gradient(var(--panel), var(--panel)) padding-box,
+    var(--rim) border-box;
+}
+select.native {
+  appearance: auto;
+}
+.native[type="number"] {
+  max-width: 102px;
+}
+.playlist-list,
+.queue-list {
+  max-height: 200px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.playlist-list:empty {
+  display: none;
+}
+.playlist-list .row-title {
+  gap: 4px;
+}
+.playlist-list button {
+  width: 32px;
+  height: 32px;
+}
+.playlist-list .row-title + .row-title {
+  margin-top: 6px;
+}
+.queue-list > div {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.queue-list small {
+  display: block;
+  line-height: 1.4;
+}
+.transfer {
+  max-height: 75vh;
+  overflow: auto;
+}
+.transfer strong {
+  font-size: 13px;
+}
+.transfer .mini[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.tabs.sections {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.tabs.sections button {
+  font-size: 12px;
+  padding: 0 2px;
+}
+.filter-panel {
+  margin-bottom: 20px;
+  color: var(--sub);
+  font-size: 13px;
+}
+.filter-panel summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 550;
+}
+.filter-fields {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 12px 0;
+}
+.filter-fields label {
+  min-width: 115px;
+  flex: 1;
+  font-size: 12px;
+}
+.filter-fields .native {
+  width: 100%;
+  margin-top: 5px;
+}
+.filter-fields button {
+  height: 36px;
+}
+@media (max-width: 1050px) {
+  .library-bar button span {
+    display: none;
+  }
+  .library-bar button {
+    padding: 0 10px;
+  }
+  .hero button,
+  .hero .icon {
+    height: 36px;
+  }
+  .hero .icon {
+    width: 36px;
+  }
+}
+
+.workshop-clip {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  position: absolute;
+  inset: 0;
+}
+.thumbnail img[src="/drift.svg"] {
+  height: 50%;
+}
+.panel-fields .field {
+  margin: 0;
+}
+.playlist-list .icon {
+  background: var(--soft);
+}
+.transfer .mini[aria-expanded] {
+  max-width: 100%;
 }

@@ -53,6 +53,7 @@ impl Engine {
             self.source = None;
         }
         let level = self.audio.effective();
+        let level = ((level as u16 * (100 - self.reduction) as u16) / 100) as u8;
         for (name, r) in &mut self.active {
             if (level == 0 || Some(name) != self.source.as_ref())
                 && let View::Video(p) = &mut r.view
@@ -65,7 +66,7 @@ impl Engine {
             && let Some(r) = self.source.as_ref().and_then(|k| self.active.get_mut(k))
             && let View::Video(p) = &mut r.view
         {
-            p.volume(level)
+            p.volume(((level as u16 * r.gain as u16) / 100) as u8)
                 .map_err(|_| "Could not update video volume. Retrying…")?;
         }
         Ok(())

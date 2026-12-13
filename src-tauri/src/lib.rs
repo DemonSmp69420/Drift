@@ -1,7 +1,9 @@
 mod audio;
 pub mod desktop;
+mod features;
 mod install;
 mod library;
+mod platform;
 mod settings;
 mod steam;
 use desktop::{Player, Screen};
@@ -37,9 +39,23 @@ struct Engine {
     paused: bool,
     auto: bool,
     eco: bool,
+    ducked: bool,
+    reduction: u8,
     last: String,
 }
+impl Engine {
+    fn players(&self) -> Vec<u32> {
+        self.active
+            .values()
+            .filter_map(|r| match &r.view {
+                View::Video(p) => Some(p.child.id()),
+                _ => None,
+            })
+            .collect()
+    }
+}
 struct Running {
+    gain: u8,
     id: String,
     paused: bool,
     view: View,
@@ -72,11 +88,15 @@ impl Running {
 }
 struct Data {
     root: PathBuf,
+    profile: Mutex<features::Profile>,
+    tint: Mutex<()>,
     items: Mutex<Vec<Item>>,
     engine: Mutex<Engine>,
     changing: Mutex<()>,
     secrets: Mutex<settings::Secrets>,
     wake: Condvar,
+    key_wake: Condvar,
+    pending_transfers: AtomicBool,
     opening: AtomicBool,
     notice: Mutex<Option<String>>,
 }
@@ -92,6 +112,13 @@ impl Data {
 }
 #[derive(Serialize)]
 struct Snapshot {
+    choices: features::Choices,
+    rotation: features::Rotation,
+    playlists: Vec<features::Rotation>,
+    history: Vec<String>,
+    looks: HashMap<String, features::Look>,
+    ducked: bool,
+    storage: String,
     audio: audio::Audio,
     source: Option<String>,
     tracks: Vec<String>,
@@ -109,8 +136,27 @@ struct Snapshot {
 #[tauri::command]
 fn snapshot(data: State<Data>) -> Snapshot {
     let items = data.items.lock().unwrap().clone();
+    let storage = features::storage(&data).display().to_string();
+    let (choices, rotation, playlists, history, looks) = {
+        let p = data.profile.lock().unwrap();
+        (
+            p.choices.clone(),
+            p.rotation.clone(),
+            p.playlists.values().cloned().collect(),
+            p.history.clone(),
+            p.looks.clone(),
+        )
+    };
+    let steam = data.secrets.lock().unwrap().status();
     let e = data.engine.lock().unwrap();
     Snapshot {
+        choices,
+        rotation,
+        playlists,
+        history,
+        looks,
+        ducked: e.ducked,
+        storage,
         audio: e.audio,
         source: e.source.clone(),
         tracks: e
@@ -121,7 +167,7 @@ fn snapshot(data: State<Data>) -> Snapshot {
             .collect(),
         notice: data.notice.lock().unwrap().take(),
         last: e.last.clone(),
-        steam: data.secrets.lock().unwrap().status(),
+        steam,
         eco: e.eco,
         items,
         screens: desktop::screens(),
@@ -161,9 +207,21 @@ fn change(data: State<Data>, id: String, remove: bool) -> Res<()> {
             list[i].favorite = !list[i].favorite
         }
         Ok(())
-    })
+    })?;
+    if remove {
+        let mut profile = data.profile.lock().unwrap();
+        profile.forget(&id);
+        profile.save(&data.root)?;
+    }
+    Ok(())
 }
-fn launch(app: &AppHandle, item: &Item, s: Screen) -> Res<Running> {
+fn launch(
+    app: &AppHandle,
+    item: &Item,
+    s: Screen,
+    fade: bool,
+    look: &features::Look,
+) -> Res<Running> {
     if !item.path.is_file() {
         return Err("File missing. Import it again from its new location.".into());
     }
@@ -207,9 +265,10 @@ fn launch(app: &AppHandle, item: &Item, s: Screen) -> Res<Running> {
         let sc = s.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         w.run_on_main_thread(move || {
-            let _ = tx.send(desktop::attach(
+            let _ = tx.send(desktop::attach_with_fade(
                 windows::Win32::Foundation::HWND(handle as _),
                 &sc,
+                fade,
             ));
         })
         .map_err(|e| e.to_string())?;
@@ -219,15 +278,28 @@ fn launch(app: &AppHandle, item: &Item, s: Screen) -> Res<Running> {
         }
         View::Web(w)
     } else {
-        View::Video(Player::start(&bin("mpv")?, &item.path, s)?)
+        let player = Player::start_with_fade(&bin("mpv")?, &item.path, s, fade)?;
+        if look != &features::Look::default() {
+            player
+                .adjust(look.speed, look.brightness, look.saturation, &look.fit)
+                .map_err(|e| e.to_string())?;
+        }
+        View::Video(player)
     };
     Ok(Running {
+        gain: look.volume,
         id: item.id.clone(),
         paused: false,
         view,
     })
 }
 fn play(app: &AppHandle, id: &str, target: String) -> Res<()> {
+    play_inner(app, id, target, false)
+}
+fn play_auto(app: &AppHandle, id: &str, target: String) -> Res<()> {
+    play_inner(app, id, target, true)
+}
+fn play_inner(app: &AppHandle, id: &str, target: String, automatic: bool) -> Res<()> {
     let d = app.state::<Data>();
     let _lock = d.changing.lock().unwrap();
     let screen = desktop::screens()
@@ -242,7 +314,29 @@ fn play(app: &AppHandle, id: &str, target: String) -> Res<()> {
         .find(|i| i.id == id)
         .cloned()
         .ok_or("Unknown wallpaper")?;
-    let mut running = launch(app, &item, screen)?;
+    if automatic && d.engine.lock().unwrap().paused {
+        return Ok(());
+    }
+    if automatic && !features::safe_auto(&item) {
+        return Err("Open the library to approve this web project.".into());
+    }
+    let (choices, look) = {
+        let p = d.profile.lock().unwrap();
+        (
+            p.choices.clone(),
+            p.looks.get(id).cloned().unwrap_or_default(),
+        )
+    };
+    let fade = choices.fade && d.engine.lock().unwrap().active.contains_key(&target);
+    let mut running = launch(app, &item, screen, fade, &look)?;
+    if fade {
+        let raw = match &running.view {
+            View::Video(p) => p.hwnd(),
+            View::Web(w) => w.hwnd().map_err(|e| e.to_string())?.0 as isize,
+        };
+        platform::fade(raw);
+    }
+
     let mut e = d.engine.lock().unwrap();
     let previous = if target == "span" {
         std::mem::take(&mut e.active)
@@ -251,7 +345,7 @@ fn play(app: &AppHandle, id: &str, target: String) -> Res<()> {
     } else {
         e.active.remove("span").into_iter().collect()
     };
-    if e.paused {
+    if e.paused && !automatic {
         e.paused = false;
         for r in e.active.values_mut() {
             r.pause(false);
@@ -259,7 +353,9 @@ fn play(app: &AppHandle, id: &str, target: String) -> Res<()> {
     }
     e.last = target.clone();
     running.pause(
-        (e.eco && desktop::on_battery())
+        e.paused
+            || (choices.smart && platform::sleeping())
+            || (e.eco && desktop::on_battery())
             || (e.auto && desktop::covered().is_some_and(|fg| fg == target || target == "span")),
     );
     let old = e.active.insert(target.clone(), running);
@@ -269,13 +365,27 @@ fn play(app: &AppHandle, id: &str, target: String) -> Res<()> {
         }
     }
     if e.has_track(&target) {
-        e.source = Some(target);
+        e.source = Some(target.clone());
     }
     let _ = e.sync_audio();
     drop(e);
     d.wake.notify_one();
     drop(old);
     drop(previous);
+    {
+        let mut profile = d.profile.lock().unwrap();
+        profile.remember(id, &target);
+        if let Err(err) = profile.save(&d.root) {
+            let _ = app.emit_to("main", "issue", err);
+        }
+    }
+    drop(_lock);
+    if choices.accent
+        && let Some(thumb) = item.thumb.as_deref()
+        && let Err(err) = platform::accent(&d, Some(thumb))
+    {
+        let _ = app.emit_to("main", "issue", err);
+    }
     Ok(())
 }
 #[tauri::command]
@@ -296,6 +406,9 @@ fn control(data: State<Data>, action: String, target: String) {
             }
             drop(e);
             drop(old);
+            let mut p = data.profile.lock().unwrap();
+            p.stopped(Some(&target));
+            let _ = p.save(&data.root);
         }
         "pause" => {
             e.paused = !e.paused;
@@ -314,11 +427,16 @@ fn quit(app: AppHandle) {
     std::thread::spawn(move || handle.exit(0));
 }
 // Keep the lightweight native tray and renderers. Recreate the library only
-// when requested. While installing, retain its progress and Steam Guard UI.
+// when requested. While installing, retain progress and cancellation controls.
 fn park(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
-        if app.state::<install::Job>().lock().unwrap().is_none() {
+        if !app
+            .state::<Data>()
+            .pending_transfers
+            .load(Ordering::Acquire)
+            && app.state::<install::Job>().lock().unwrap().is_none()
+        {
             let _ = w.destroy();
         }
     }
@@ -360,6 +478,9 @@ fn tray(app: &AppHandle, id: &str) {
             e.paused = false;
             drop(e);
             drop(players);
+            let mut p = d.profile.lock().unwrap();
+            p.stopped(None);
+            let _ = p.save(&d.root);
         }
         "sound" => {
             if let Err(err) = audio::toggle(&app.state::<Data>()) {
@@ -374,10 +495,16 @@ fn tray(app: &AppHandle, id: &str) {
                 (e.last.clone(), e.active.get(&e.last).map(|r| r.id.clone()))
             };
             let list = d.items.lock().unwrap().clone();
-            let eligible: Vec<_> = list
-                .iter()
-                .filter(|i| i.kind != "Web" || i.author == "Drift" && i.app == 0)
-                .collect();
+            let playlist = d.profile.lock().unwrap().rotation.clone();
+            let eligible: Vec<_> = if playlist.enabled && playlist.target == target {
+                playlist
+                    .ids
+                    .iter()
+                    .filter_map(|id| list.iter().find(|i| i.id == *id && features::safe_auto(i)))
+                    .collect()
+            } else {
+                list.iter().filter(|i| features::safe_auto(i)).collect()
+            };
             if !eligible.is_empty() {
                 let n = eligible
                     .iter()
@@ -395,20 +522,60 @@ fn tray(app: &AppHandle, id: &str) {
 }
 fn poll(app: AppHandle) {
     std::thread::spawn(move || {
+        platform::init_com();
+        let mut last_sound = None::<std::time::Instant>;
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let d = app.state::<Data>();
+            features::tick(&app);
+            let (smart, duck, timer) = {
+                let p = d.profile.lock().unwrap();
+                (
+                    p.choices.smart,
+                    p.choices.duck,
+                    p.rotation.enabled || (p.choices.labs.schedule && p.rotation.scheduled),
+                )
+            };
             let mut engine = d.engine.lock().unwrap();
-            while engine.active.is_empty() {
-                engine = d.wake.wait(engine).unwrap();
+            if engine.active.is_empty() {
+                engine.ducked = false;
+                engine.reduction = 0;
+                if !timer {
+                    let _wait = d.wake.wait_timeout(engine, Duration::from_secs(10));
+                }
+                continue;
+            }
+            let check = duck
+                && !engine.paused
+                && !engine.audio.muted
+                && engine.audio.volume > 0
+                && engine.source.is_some();
+            let players = if check { engine.players() } else { Vec::new() };
+            drop(engine);
+            if check && platform::other_audio(&players) {
+                last_sound = Some(std::time::Instant::now());
+            }
+            let ducked = check && last_sound.is_some_and(|v| v.elapsed() < Duration::from_secs(3));
+            let mut engine = d.engine.lock().unwrap();
+            let mut changed = engine.ducked != ducked;
+            if changed {
+                engine.ducked = ducked;
+                for step in 1..=8 {
+                    engine.reduction = if ducked { step * 10 } else { 80 - step * 10 };
+                    let _ = engine.sync_audio();
+                    drop(engine);
+                    std::thread::sleep(Duration::from_millis(35));
+                    engine = d.engine.lock().unwrap();
+                }
             }
             let fg = if engine.auto {
                 desktop::covered()
             } else {
                 None
             };
-            let manual = engine.paused || (engine.eco && desktop::on_battery());
-            let mut changed = false;
+            let manual = engine.paused
+                || (engine.eco && desktop::on_battery())
+                || (smart && platform::sleeping());
             engine.active.retain(|name, r| {
                 if let View::Video(p) = &mut r.view {
                     if let Ok(Some(_)) = p.child.try_wait() {
@@ -437,6 +604,15 @@ fn poll(app: AppHandle) {
 fn dispatch() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         snapshot,
+        features::adjust,
+        features::rotation,
+        features::delete_playlist,
+        features::preview,
+        features::create_variant,
+        features::updates,
+        features::open_release,
+        platform::performance,
+        install::transfers_finished,
         audio::set_audio,
         quit,
         settings::open_steam,
@@ -450,8 +626,9 @@ fn dispatch() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         steam::workshop,
         install::workshop_files,
         install::install,
-        install::assisted_install,
-        install::answer
+        install::watch_download,
+        install::confirm_download,
+        install::cancel_install
     ]
 }
 pub fn run() {
@@ -487,8 +664,12 @@ pub fn run() {
             };
             app.manage(install::Job::default());
             app.manage(Data {
+                profile: Mutex::new(features::Profile::load(&root)),
+                tint: Mutex::new(()),
                 secrets: Mutex::new(settings::Secrets::load(&root, &prefs)),
                 wake: Condvar::new(),
+                key_wake: Condvar::new(),
+                pending_transfers: AtomicBool::new(false),
                 opening: AtomicBool::new(false),
                 notice: Mutex::new(None),
                 root,
@@ -528,7 +709,16 @@ pub fn run() {
                     std::thread::spawn(move || tray(&app, event.id().as_ref()));
                 })
                 .build(app)?;
-            poll(app.handle().clone());
+            if std::env::args_os().any(|a| a == "--tray") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.destroy();
+                }
+            } else if let Some(w) = app.get_webview_window("main") {
+                w.show()?;
+            }
+            let handle = app.handle().clone();
+            platform::keys(handle.clone());
+            std::thread::spawn(move || features::init(handle));
             Ok(())
         })
         .on_window_event(|w, event| {
@@ -553,6 +743,8 @@ pub fn run() {
             } => api.prevent_exit(),
             tauri::RunEvent::ExitRequested { code: Some(_), .. } => {
                 let d = app.state::<Data>();
+                d.profile.lock().unwrap().choices.accent = false;
+                let _ = platform::accent(&d, None);
                 let players = std::mem::take(&mut d.engine.lock().unwrap().active);
                 drop(players);
             }

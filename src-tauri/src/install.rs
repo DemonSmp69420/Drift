@@ -1,6 +1,6 @@
 use crate::{
     Data, Res, bin, library,
-    steam::{APPS, Entry},
+    steam::{Entry, WALLPAPER_ENGINE},
 };
 use serde::Serialize;
 use std::{
@@ -15,89 +15,52 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
-pub type Job = Mutex<Option<mpsc::Sender<String>>>;
+pub enum Action {
+    Cancel,
+    Decide(String, bool),
+}
+pub type Job = Mutex<Option<mpsc::Sender<Action>>>;
+
 #[tauri::command]
-pub fn answer(job: State<Job>, code: String) -> Res<()> {
-    if !code.is_empty()
-        && (!(4..=10).contains(&code.len()) || !code.bytes().all(|x| x.is_ascii_alphanumeric()))
-    {
-        return Err("Check the Steam Guard code.".into());
-    }
+pub fn confirm_download(job: State<Job>, token: String, accept: bool) -> Res<()> {
     job.lock()
         .unwrap()
         .as_ref()
         .ok_or("No active download")?
-        .send(code)
+        .send(Action::Decide(token, accept))
+        .map_err(|_| "Download ended".into())
+}
+
+#[tauri::command]
+pub fn cancel_install(job: State<Job>) -> Res<()> {
+    job.lock()
+        .unwrap()
+        .as_ref()
+        .ok_or("No active download")?
+        .send(Action::Cancel)
         .map_err(|_| "Download ended".into())
 }
 #[derive(Serialize, Clone)]
 struct Update<'a> {
     message: &'a str,
     percent: Option<f32>,
-    guard: bool,
 }
 struct Task<'a> {
     app: &'a AppHandle,
-    rx: mpsc::Receiver<String>,
+    rx: mpsc::Receiver<Action>,
 }
 impl Task<'_> {
     fn check(&self) -> Res<()> {
-        if let Ok(v) = self.rx.try_recv()
-            && v.is_empty()
-        {
+        if self.rx.try_iter().any(|v| matches!(v, Action::Cancel)) {
             return Err("Install canceled".into());
         }
         Ok(())
     }
-    fn emit(&self, message: &str, percent: Option<f32>, guard: bool) {
-        let _ = self.app.emit_to(
-            "main",
-            "progress",
-            Update {
-                message,
-                percent,
-                guard,
-            },
-        );
+    fn emit(&self, message: &str, percent: Option<f32>) {
+        let _ = self
+            .app
+            .emit_to("main", "progress", Update { message, percent });
     }
-}
-fn percentage(s: &str) -> Option<f32> {
-    let v = s
-        .trim_start()
-        .split_once('%')?
-        .0
-        .replace(',', ".")
-        .parse::<f32>()
-        .ok()?;
-    (0.0..=100.0).contains(&v).then_some(v)
-}
-// Read prompts even when the CLI waits for input without printing a newline.
-fn stream(mut f: impl Read + Send + 'static, tx: mpsc::SyncSender<String>) {
-    thread::spawn(move || {
-        let mut buf = [0u8; 2048];
-        let mut line = Vec::new();
-        while let Ok(n) = f.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            for &b in &buf[..n] {
-                line.push(b);
-                if b == b'\n' || b == b'\r' || line.ends_with(b": ") || line.len() > 4096 {
-                    if line.len() > 1
-                        && tx
-                            .send(String::from_utf8_lossy(&line).trim().to_string())
-                            .is_err()
-                    {
-                        return;
-                    }
-                    line.clear()
-                }
-            }
-        }
-        if !line.is_empty() {
-            let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
-        }
-    });
 }
 struct Process(Child);
 impl Drop for Process {
@@ -106,108 +69,51 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
-fn send(child: &mut Child, data: &str) -> Res<()> {
-    writeln!(
-        child.stdin.as_mut().ok_or("Steam input unavailable")?,
-        "{data}"
-    )
-    .map_err(|_| "Steam login closed".into())
-}
-fn run(task: &Task, cmd: &mut Command, password: &str, extract: bool) -> Res<()> {
+fn run_extractor(task: &Task, cmd: &mut Command) -> Res<()> {
+    task.check()?;
     let mut process = Process(
         cmd.creation_flags(0x08000000)
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Cannot start sidecar: {e}"))?,
+            .map_err(|e| format!("Cannot start RePKG: {e}"))?,
     );
     let child = &mut process.0;
     crate::desktop::watch(child);
-    let (tx, rx) = mpsc::sync_channel(256);
-    stream(child.stdout.take().unwrap(), tx.clone());
-    stream(child.stderr.take().unwrap(), tx);
-    if !password.is_empty() {
-        send(child, password)?
-    }
-    let mut last = Instant::now();
-    let mut guard = false;
-    let mut failure = None;
-    let mut previous = -1i32;
+    // Keep the inactivity timeout independent of the scene size.
+    let (tx, rx) = mpsc::sync_channel(1);
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let _ = tx.try_send(());
+            }
+        });
+    };
+    drain(Box::new(child.stdout.take().unwrap()));
+    drain(Box::new(child.stderr.take().unwrap()));
+    let mut last_output = Instant::now();
     loop {
-        if let Ok(input) = task.rx.try_recv() {
-            if input.is_empty() {
-                return Err("Install canceled".into());
-            }
-            if guard {
-                send(child, &input)?;
-                guard = false;
-                task.emit("Checking Steam Guard…", None, false)
-            }
+        task.check()?;
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(format!("RePKG could not unpack this scene ({status})."))
+            };
         }
-        if last.elapsed() > Duration::from_secs(300) {
-            return Err(
-                "No output for five minutes. Check Steam connectivity and try again.".into(),
-            );
+        if rx.try_recv().is_ok() {
+            last_output = Instant::now();
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(line) => {
-                last = Instant::now();
-                let s = line.to_ascii_lowercase();
-                // Never forward raw sign-in output (which can include email addresses).
-                if !extract && s.contains("please enter") && s.contains("code") {
-                    guard = true;
-                    task.emit("Enter your Steam Guard code", None, true)
-                } else if s.contains("confirm your sign in") {
-                    task.emit("Approve sign-in in the Steam mobile app", None, false)
-                } else if s.contains("invalidpassword") || s.contains("invalid password") {
-                    failure = Some("Steam sign-in failed. Check your credentials in Settings.")
-                } else if s.contains("accessdenied")
-                    || s.contains("access denied")
-                    || s.contains("no subscription")
-                    || s.contains("no license")
-                    || s.contains("requires a subscription")
-                    || s.contains("not logged on")
-                    || s.contains("missing license")
-                    || s.contains("not available from this account")
-                {
-                    failure = Some(
-                        "Access denied. Sign in with an account that owns this app in Settings.",
-                    )
-                } else if s.contains("unable to locate manifest")
-                    || s.contains("not available from")
-                    || s.contains("unable to get published file")
-                {
-                    failure = Some(
-                        "No accessible Workshop manifest. Check the item and sign in under Settings if required.",
-                    )
-                } else if s.contains("not enough disk space") {
-                    failure = Some("Check free disk space and retry.")
-                } else if !guard {
-                    if let Some(n) = percentage(&line) {
-                        if n as i32 != previous {
-                            previous = n as i32;
-                            task.emit("Downloading files", Some(n), false)
-                        }
-                    } else if s.contains("manifest") && previous < 0 {
-                        task.emit("Reading Workshop manifest…", None, false)
-                    } else if s.contains("logged on") || s.contains("logged in") {
-                        task.emit("Connected to Steam", None, false)
-                    }
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                    if status.success() && failure.is_none() {
-                        return Ok(());
-                    }
-                    let reason=failure.unwrap_or(if extract{"RePKG could not unpack this scene."}else if password.is_empty(){"Anonymous download failed. Check the item, then try signing in under Settings."}else{"Download failed. Check your Steam login, ownership and connection."});
-                    return Err(format!("{reason} ({status})"));
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
+        if last_output.elapsed() > Duration::from_secs(300) {
+            return Err("RePKG timed out while unpacking this scene.".into());
         }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 fn safe(path: &str) -> bool {
@@ -434,9 +340,9 @@ fn extract_cmd(path: &Path, out: &Path) -> Res<Command> {
 }
 const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 50_000;
-mod assisted;
 mod normalize;
 pub(crate) mod public;
+mod watch;
 
 #[tauri::command]
 pub(crate) async fn workshop_files(items: Option<Vec<Entry>>) -> Res<Vec<public::Listing>> {
@@ -446,7 +352,13 @@ pub(crate) async fn workshop_files(items: Option<Vec<Entry>>) -> Res<Vec<public:
 }
 pub(crate) mod providers;
 
-fn process(task: &Task, item: Option<Entry>, path: Option<PathBuf>, assisted: bool) -> Res<String> {
+fn process(
+    task: &Task,
+    item: Option<Entry>,
+    path: Option<PathBuf>,
+    archive: Option<String>,
+    watch_browser: bool,
+) -> Res<String> {
     let data = task.app.state::<Data>();
     if let Some(i) = &item {
         providers::validate_entry(i)?;
@@ -459,14 +371,14 @@ fn process(task: &Task, item: Option<Entry>, path: Option<PathBuf>, assisted: bo
             return Err("Select an absolute file path.".into());
         }
         if item.is_none()
-            && data
-                .items
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|x| x.path == *path || x.origin.as_ref() == Some(path))
+            && let Some(existing) = data.items.lock().unwrap().iter().find(|x| {
+                x.path == *path
+                    || (x.origin.as_ref() == Some(path)
+                        && x.path.is_file()
+                        && !matches!(library::kind(path), Some("Video" | "Image")))
+            })
         {
-            return Err("Already in your library".into());
+            return Ok(existing.id.clone());
         }
         // A loose HTML file needs its original sibling assets. For a managed
         // offline copy, import the containing project folder instead.
@@ -483,7 +395,7 @@ fn process(task: &Task, item: Option<Entry>, path: Option<PathBuf>, assisted: bo
             return Ok(id);
         }
     }
-    let base = data.root.join("library");
+    let base = crate::features::storage(&data);
     fs::create_dir_all(&base).map_err(|e| e.to_string())?;
     if base
         .symlink_metadata()
@@ -498,34 +410,43 @@ fn process(task: &Task, item: Option<Entry>, path: Option<PathBuf>, assisted: bo
         .prefix(".import-")
         .tempdir_in(&base)
         .map_err(|e| e.to_string())?;
-    let dir = match (&path, &item) {
-        (Some(source), _) => {
-            task.emit("Preparing your files…", None, false);
+    let dir = match (&path, &item, archive) {
+        (Some(source), _, None) => {
+            task.emit("Preparing your files…", None);
             normalize::stage_local(source, stage.path(), &|| task.check())?
         }
-        (None, Some(i)) if assisted => assisted::acquire(task, i, stage.path())?,
-        (None, Some(i)) => providers::acquire(task, i, stage.path())?,
+        (None, Some(i), Some(link)) => {
+            public::archive(task, i, stage.path(), public::archive_url(&link)?)?
+        }
+        (None, Some(i), None) if watch_browser => watch::acquire(task, i, stage.path())?,
+        (None, Some(i), None) => providers::acquire(task, i, stage.path())?,
         _ => return Err("Choose an item to import.".into()),
     };
     normalize::register(task, stage.path(), &dir, item.as_ref(), path.as_deref())
 }
 #[tauri::command]
 pub async fn import_local(app: AppHandle, path: PathBuf) -> Res<String> {
-    job(app, None, Some(path), false).await
+    job(app, None, Some(path), None, false).await
 }
 #[tauri::command]
-pub async fn install(app: AppHandle, item: Entry, path: Option<PathBuf>) -> Res<String> {
-    job(app, Some(item), path, false).await
+pub async fn install(
+    app: AppHandle,
+    item: Entry,
+    path: Option<PathBuf>,
+    archive: Option<String>,
+) -> Res<String> {
+    job(app, Some(item), path, archive, false).await
 }
 #[tauri::command]
-pub async fn assisted_install(app: AppHandle, item: Entry) -> Res<String> {
-    job(app, Some(item), None, true).await
+pub async fn watch_download(app: AppHandle, item: Entry) -> Res<String> {
+    job(app, Some(item), None, None, true).await
 }
 async fn job(
     app: AppHandle,
     item: Option<Entry>,
     path: Option<PathBuf>,
-    assisted: bool,
+    archive: Option<String>,
+    watch_browser: bool,
 ) -> Res<String> {
     let (tx, rx) = mpsc::channel();
     {
@@ -534,26 +455,37 @@ async fn job(
         if guard.is_some() {
             return Err("Another import is running.".into());
         }
+        app.state::<Data>()
+            .pending_transfers
+            .store(true, std::sync::atomic::Ordering::Release);
         *guard = Some(tx);
     }
     let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        process(&Task { app: &handle, rx }, item, path, assisted)
+        process(
+            &Task { app: &handle, rx },
+            item,
+            path,
+            archive,
+            watch_browser,
+        )
     })
     .await;
     *app.state::<Job>().lock().unwrap() = None;
-    if let Some(w) = app.get_webview_window("main")
+    result.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub fn transfers_finished(app: AppHandle, message: String) {
+    app.state::<Data>()
+        .pending_transfers
+        .store(false, std::sync::atomic::Ordering::Release);
+    if app.state::<Job>().lock().unwrap().is_none()
+        && let Some(w) = app.get_webview_window("main")
         && matches!(w.is_visible(), Ok(false))
     {
-        let message = match &result {
-            Ok(Ok(_)) => "Wallpaper installed and ready in your library.".to_owned(),
-            Ok(Err(issue)) => issue.clone(),
-            Err(_) => "Installation interrupted.".to_owned(),
-        };
         *app.state::<Data>().notice.lock().unwrap() = Some(message);
         let _ = w.destroy();
     }
-    result.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -578,16 +510,6 @@ mod tests {
             assert!(!safe(bad), "{bad}")
         }
         assert!(safe("materials/a.mp4"));
-    }
-    #[test]
-    fn progress() {
-        assert_eq!(percentage(" 32.91% file"), Some(32.91));
-        assert_eq!(percentage("07,85% filename"), Some(7.85));
-        assert_eq!(percentage("1000%"), None);
-        let (tx, rx) = mpsc::sync_channel(4);
-        stream(&b"12.30% x\rSTEAM GUARD! Please enter code: "[..], tx);
-        assert_eq!(rx.recv().unwrap(), "12.30% x");
-        assert!(rx.recv().unwrap().ends_with("code:"))
     }
     #[test]
     fn project_selection() {

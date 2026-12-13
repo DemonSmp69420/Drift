@@ -1,27 +1,19 @@
 import VideoVolume, { type AudioControls } from "./VideoVolume";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  ExternalLink,
-  KeyRound,
-  Monitor,
-  LoaderCircle,
-  Check,
-  ChevronDown,
-  Power,
-} from "lucide-react";
+import { ExternalLink, LoaderCircle, Check, Power } from "lucide-react";
+import { Storage, Metrics, Updates, type Choices } from "./Features";
 export type SteamStatus = {
   configured: boolean;
   remembered: boolean;
-  account: boolean;
-  remember_login: boolean;
   mirror: string;
   browser: string;
-  depot: string | null;
   repkg: string | null;
 };
 type Props = {
-  downloads: boolean;
+  choices: Choices;
+  storage: string;
+  initialTab: "Steam" | "Playback";
   audio: AudioControls;
   steam: SteamStatus;
   auto: boolean;
@@ -29,7 +21,9 @@ type Props = {
   saved: () => void;
 };
 export default function Preferences({
-  downloads,
+  initialTab,
+  choices,
+  storage,
   audio,
   steam,
   auto,
@@ -37,19 +31,16 @@ export default function Preferences({
   saved,
 }: Props) {
   const [form, set] = useState({
-    username: "",
-    password: "",
     key: "",
+    choices,
     remember: steam.remembered,
     forget: false,
-    logout: false,
-    remember_login: steam.remember_login,
     mirror: steam.mirror,
     browser: steam.browser,
     auto,
     eco,
   });
-  const [tab, select] = useState(downloads ? "Downloads" : "Steam"),
+  const [tab, select] = useState<string>(initialTab),
     [busy, wait] = useState(false),
     [message, report] = useState(""),
     [verified, verify] = useState(false);
@@ -80,26 +71,36 @@ export default function Preferences({
       wait(false);
     }
   }
+  const prefs = form.choices;
+  const toggle = (
+    key: Exclude<keyof Choices, "storage" | "labs">,
+    label: string,
+  ) => (
+    <label className="line">
+      <input
+        type="checkbox"
+        checked={prefs[key]}
+        onChange={(e) =>
+          edit({ choices: { ...prefs, [key]: e.target.checked } })
+        }
+      />
+      {label}
+    </label>
+  );
   return (
     <>
-      <div className="tabs modes" aria-label="Settings section" role="group">
-        <button aria-pressed={tab === "Steam"} onClick={() => select("Steam")}>
-          <KeyRound />
-          Steam
-        </button>
-        <button
-          aria-pressed={tab === "Downloads"}
-          onClick={() => select("Downloads")}
-        >
-          Downloads
-        </button>
-        <button
-          aria-pressed={tab === "Playback"}
-          onClick={() => select("Playback")}
-        >
-          <Monitor />
-          Playback & tray
-        </button>
+      <div
+        className="tabs modes sections"
+        aria-label="Settings section"
+        role="group"
+      >
+        {["Playback", "General", "Downloads", "Steam", "Experimental"].map(
+          (t) => (
+            <button key={t} aria-pressed={tab === t} onClick={() => select(t)}>
+              {t}
+            </button>
+          ),
+        )}
       </div>
       <form
         onSubmit={(e) => {
@@ -108,7 +109,78 @@ export default function Preferences({
         }}
       >
         <fieldset disabled={busy}>
-          {tab === "Steam" ? (
+          {tab === "General" ? (
+            <>
+              <h3>Startup</h3>
+              {toggle("startup", "Start silently with Windows")}
+              {toggle("restore", "Restore previous wallpapers on launch")}
+              <small>
+                Web projects from other creators require approval each session.
+              </small>
+              <h3 className="mt-5">Appearance</h3>
+              {toggle("previews", "Play muted video previews on hover")}
+              {toggle("fade", "Crossfade on the same display")}
+              {toggle(
+                "accent",
+                "Match Windows accent and taskbar to the wallpaper",
+              )}
+              <small>
+                Changes your Windows user colors while Drift runs. Taskbar tint
+                depends on your Windows theme.
+              </small>
+              <h3 className="mt-5">Updates</h3>
+              {toggle("updates", "Check GitHub for releases daily")}
+              <Updates />
+            </>
+          ) : tab === "Experimental" ? (
+            <>
+              <h3>Experimental features</h3>
+              {(
+                [
+                  [
+                    "shortcuts",
+                    "Global shortcuts",
+                    "Ctrl + Alt + P pauses, N skips and M mutes.",
+                  ],
+                  [
+                    "schedule",
+                    "Time-based wallpapers",
+                    "Set daily times under Library → Playlist.",
+                  ],
+                  [
+                    "creator",
+                    "Wallpaper creator",
+                    "Open Personalize on a video or image to create a variant.",
+                  ],
+                  [
+                    "stats",
+                    "Performance stats",
+                    "Sample CPU, GPU and RAM while this panel is open.",
+                  ],
+                ] as const
+              ).map(([key, title, help]) => (
+                <div key={key}>
+                  <label className="line">
+                    <input
+                      type="checkbox"
+                      checked={prefs.labs[key]}
+                      onChange={(e) =>
+                        edit({
+                          choices: {
+                            ...prefs,
+                            labs: { ...prefs.labs, [key]: e.target.checked },
+                          },
+                        })
+                      }
+                    />
+                    {title}
+                  </label>
+                  <small>{help}</small>
+                </div>
+              ))}
+              {choices.labs.stats && prefs.labs.stats && <Metrics />}
+            </>
+          ) : tab === "Steam" ? (
             <>
               <div className="row-title">
                 <h3>Steam Web API key · Optional</h3>
@@ -195,104 +267,58 @@ export default function Preferences({
             </>
           ) : tab === "Downloads" ? (
             <>
-              <h3>Wallpaper Engine mirror</h3>
-              <label className="field">
-                Direct download URL template
-                <input
-                  type="url"
-                  placeholder="https://example.org/download?id={publishedfileid}"
-                  value={form.mirror}
-                  onChange={(e) => edit({ mirror: e.target.value })}
-                />
-              </label>
-              <small>
-                Use a trusted file endpoint with {"{publishedfileid}"}. Leave
-                blank to use public downloads only. URLs are saved as plain
-                text. Never include secrets.
-              </small>
-              <label className="field">
-                Browser downloader site · Optional
-                <input
-                  type="url"
-                  placeholder="https://example.org/"
-                  value={form.browser}
-                  onChange={(e) => edit({ browser: e.target.value })}
-                />
-              </label>
-              <small>
-                May include {"{publishedfileid}"} and {"{appid}"}. Drift sends
-                no Steam credentials to these sites.
-              </small>
-              <details className="access" open={downloads}>
-                <summary>
-                  Free Steam login{" "}
-                  <small>
-                    {steam.account && !form.logout ? "Account set" : "Optional"}
-                  </small>
-                  <ChevronDown />
-                </summary>
-                <p>
-                  Drift tries Wallpaper Alive and ScreenPlay anonymously first.
-                  It uses this account only if Steam denies access.
-                </p>
-                <div className="fields">
-                  <label className="field">
-                    Account name
-                    <input
-                      autoComplete="off"
-                      value={form.username}
-                      onChange={(e) =>
-                        edit({ username: e.target.value, logout: false })
-                      }
-                    />
-                  </label>
-                  <label className="field">
-                    Password
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      value={form.password}
-                      onChange={(e) =>
-                        edit({ password: e.target.value, logout: false })
-                      }
-                    />
-                  </label>
-                </div>
-                <label className="line">
+              <Storage
+                choices={prefs}
+                path={
+                  choices.storage ? "Default · Windows local app data" : storage
+                }
+                change={(v) => edit({ choices: v })}
+                report={report}
+              />
+              <h3 className="mt-5">Browser downloads</h3>
+              <p>
+                Choose Browser on a Workshop item to open
+                steamworkshopdownloader.net. Drift can detect the completed file
+                in Windows Downloads.
+              </p>
+              <details className="zip-option">
+                <summary>Advanced download providers</summary>
+                <label className="field">
+                  Direct download URL template
                   <input
-                    type="checkbox"
-                    checked={form.remember_login}
-                    onChange={(e) => edit({ remember_login: e.target.checked })}
+                    type="url"
+                    placeholder="https://example.org/download?id={publishedfileid}"
+                    value={form.mirror}
+                    onChange={(e) => edit({ mirror: e.target.value })}
                   />
-                  Remember login with Windows encryption
                 </label>
-                {steam.account && (
-                  <button
-                    type="button"
-                    className="link"
-                    onClick={() =>
-                      edit({ logout: !form.logout, username: "", password: "" })
-                    }
-                  >
-                    {form.logout
-                      ? "Sign-in will be cleared · Undo"
-                      : "Clear login"}
-                  </button>
-                )}
+                <small>
+                  Use a trusted file endpoint with {"{publishedfileid}"}. Leave
+                  blank to use public downloads only. URLs are saved as plain
+                  text. Never include secrets.
+                </small>
+                <label className="field">
+                  Additional browser site · Optional
+                  <input
+                    type="url"
+                    placeholder="https://example.org/"
+                    value={form.browser}
+                    onChange={(e) => edit({ browser: e.target.value })}
+                  />
+                </label>
+                <small>
+                  To add a second site, enter its URL here. It can include{" "}
+                  {"{publishedfileid}"} and {"{appid}"}.
+                </small>
               </details>
               <div className="tools-status">
-                <h3>Bundled tools</h3>
-                {[
-                  ["DepotDownloader", steam.depot],
-                  ["RePKG", steam.repkg],
-                ].map(([name, file]) => (
-                  <div className="row-title" key={name}>
-                    <span>{name}</span>
-                    <small title={file || ""} className="truncate">
-                      {file || "Missing · reinstall Drift"}
-                    </small>
-                  </div>
-                ))}
+                <h3>Scene extraction</h3>
+                <div className="row-title">
+                  <span>RePKG</span>
+                  <small title={steam.repkg || ""} className="truncate">
+                    {steam.repkg || "Missing · reinstall Drift"}
+                  </small>
+                </div>
               </div>
             </>
           ) : (
@@ -305,7 +331,12 @@ export default function Preferences({
                   one display plays sound at a time.
                 </small>
               </div>
-              <h3>Automatic pause</h3>
+              {toggle("duck", "Lower volume when other apps play sound")}
+              <h3 className="mt-5">Automatic pause</h3>
+              {toggle(
+                "smart",
+                "Pause on lock, presentations and fullscreen games",
+              )}
               <label className="line">
                 <input
                   type="checkbox"

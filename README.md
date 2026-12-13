@@ -3,10 +3,10 @@
   <h1>Drift</h1>
   <p><strong>Live wallpapers for Windows with built-in Wallpaper Engine Workshop search.</strong></p>
   <p>
-    <a href="https://github.com/DemonSmp69420/Drift/releases/download/v0.8.0/Drift_0.8.0_x64-setup.exe"><img alt="Download Windows x64 installer" src="https://img.shields.io/badge/Windows_x64-Download_installer-6D4DB4?style=for-the-badge"></a>
-    <a href="https://github.com/DemonSmp69420/Drift/releases/download/v0.8.0/Drift_0.8.0_x64-portable.zip"><img alt="Download portable ZIP" src="https://img.shields.io/badge/Portable-ZIP-277569?style=for-the-badge"></a>
+    <a href="https://github.com/DemonSmp69420/Drift/releases/download/v0.8.1/Drift_0.8.1_x64-setup.exe"><img alt="Download Windows x64 installer" src="https://img.shields.io/badge/Windows_x64-Download_installer-6D4DB4?style=for-the-badge"></a>
+    <a href="https://github.com/DemonSmp69420/Drift/releases/download/v0.8.1/Drift_0.8.1_x64-portable.zip"><img alt="Download portable ZIP" src="https://img.shields.io/badge/Portable-ZIP-277569?style=for-the-badge"></a>
   </p>
-  <p><a href="https://github.com/DemonSmp69420/Drift/releases/tag/v0.8.0">Release notes · v0.8.0</a> &nbsp; · &nbsp; <a href="#your-first-wallpaper">Quick start</a> &nbsp; · &nbsp; <a href="WORKSHOP.md">Workshop guide</a> &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a> &nbsp; · &nbsp; <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/DemonSmp69420/Drift/releases/tag/v0.8.1">Release notes · v0.8.1</a> &nbsp; · &nbsp; <a href="#your-first-wallpaper">Quick start</a> &nbsp; · &nbsp; <a href="WORKSHOP.md">Workshop guide</a> &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a> &nbsp; · &nbsp; <a href="LICENSE">MIT</a></p>
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/library-light.png">
     <img src="docs/library.png" width="100%" alt="Drift library with a large preview, display selector, playback controls and five starter wallpapers">
@@ -26,13 +26,13 @@ Drift plays videos and web animations behind your desktop icons. Start with the 
 
 ## Your first wallpaper
 
-1. Run the [Windows installer](https://github.com/DemonSmp69420/Drift/releases/download/v0.8.0/Drift_0.8.0_x64-setup.exe) or use the [portable ZIP](https://github.com/DemonSmp69420/Drift/releases/download/v0.8.0/Drift_0.8.0_x64-portable.zip). For the portable version, extract the **entire folder** and run `drift.exe`. Keep the helper programs and starter files beside it.
+1. Run the [Windows installer](https://github.com/DemonSmp69420/Drift/releases/download/v0.8.1/Drift_0.8.1_x64-setup.exe) or use the [portable ZIP](https://github.com/DemonSmp69420/Drift/releases/download/v0.8.1/Drift_0.8.1_x64-portable.zip). For the portable version, extract the **entire folder** and run `drift.exe`. Keep the helper programs and starter files beside it.
 2. Select a display in the top bar. Choose **Cinder Lake → Apply wallpaper** to try a looping sunset with a stereo water soundtrack.
 3. Click the **speaker** in the large preview to hear the water. Videos start muted. Drift remembers the volume you set.
 4. Close the window. Click the Drift icon in the notification area to reopen it, or right-click and choose **Quit** to stop playback.
 
 > [!NOTE]
-> Drift needs Windows x64, Explorer and the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The Windows packages are unsigned. [SHA-256 checksums](https://github.com/DemonSmp69420/Drift/releases/download/v0.8.0/Drift_0.8.0_SHA256SUMS.txt) are available for both downloads. Quit any running copy from the tray before upgrading.
+> Drift needs Windows x64, Explorer and the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The Windows packages are unsigned. [SHA-256 checksums](https://github.com/DemonSmp69420/Drift/releases/download/v0.8.1/Drift_0.8.1_SHA256SUMS.txt) are available for both downloads. Quit any running copy from the tray before upgrading.
 
 ## Find a wallpaper
 

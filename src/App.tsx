@@ -577,7 +577,8 @@ function App() {
             manual={(item) => openImport(item)}
             install={install}
             busy={busy}
-            queued={[...queue.map((t) => t.key), download?.id || ""]}
+            queued={queue.map((t) => t.key)}
+            activeDownload={download?.id}
             previews={data.choices.previews}
             api={data.steam.configured ? revision : 0}
             settings={() => {

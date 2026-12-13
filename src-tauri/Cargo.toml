@@ -1,6 +1,6 @@
 [package]
 name = "drift"
-version = "0.8.0"
+version = "0.8.1"
 description = "Drift live wallpaper manager"
 authors = ["Drift contributors"]
 license = "MIT"

@@ -12,6 +12,7 @@ type Listing = { item: Entry; availability: Availability };
 type Page = { items: Entry[]; warnings: string[]; more: boolean };
 type Props = {
   queued: string[];
+  activeDownload?: string;
   previews: boolean;
   canMirror: boolean;
   manual: (i: Entry) => void;
@@ -25,6 +26,7 @@ type Props = {
 export default function Workshop({
   canMirror,
   queued,
+  activeDownload,
   previews,
   manual,
   api,
@@ -365,6 +367,8 @@ export default function Workshop({
               const access = sources[i.id];
               const direct = access === "creator" || access === "steam";
               const local = access === "none" && !canMirror;
+              const queuedItem =
+                activeDownload === i.id || queued.includes(i.id);
               const hint = local
                 ? "Download in your browser"
                 : access === "creator"
@@ -442,13 +446,14 @@ export default function Workshop({
                         className="mini"
                         disabled={
                           busy ||
-                          queued.includes(i.id) ||
-                          (local && queued.length > 0)
+                          queuedItem ||
+                          (local &&
+                            (activeDownload !== undefined || queued.length > 0))
                         }
                         title={hint}
                         onClick={() => (local ? manual(i) : install(i))}
                       >
-                        {queued.includes(i.id)
+                        {queuedItem
                           ? "Queued"
                           : direct
                             ? "Install"

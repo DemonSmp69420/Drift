@@ -1,0 +1,110 @@
+<!doctype html><meta charset="utf-8" /><style>
+  * {
+    margin: 0;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    object-fit: cover;
+    background: #071422;
+  }</style
+><canvas width="1600" height="900"></canvas>
+<script>
+  const g = document.querySelector("canvas").getContext("2d");
+  g.scale(1.6, 1.6);
+  function sky(a, b) {
+    let h = g.createLinearGradient(0, 0, 0, 563);
+    h.addColorStop(0, a);
+    h.addColorStop(1, b);
+    g.fillStyle = h;
+    g.fillRect(0, 0, 1000, 563);
+  }
+  function disc(x, y, r, c) {
+    g.beginPath();
+    g.arc(x, y, r, 0, 7);
+    g.fillStyle = c;
+    g.fill();
+  }
+  function glow(x, y, r, c) {
+    let h = g.createRadialGradient(x, y, 0, x, y, r);
+    h.addColorStop(0, c + "af");
+    h.addColorStop(1, c + "00");
+    g.fillStyle = h;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  let seed = 104,
+    t = 0;
+  const R = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  function stars(n) {
+    for (let i = 0; i < n; i++)
+      disc(
+        (R() * 1000 + t * (1 + (i % 3))) % 1000,
+        R() * 563,
+        R() ** 3 * 1.7,
+        "#ffffffbb",
+      );
+  }
+  function draw() {
+    seed = 104;
+    sky("#100b39", "#fe257c");
+    stars(420);
+    glow(500, 297, 245, "#ff1747");
+    g.save();
+    g.beginPath();
+    g.arc(500, 260, 138, 0, 7);
+    g.clip();
+    sky("#ffee5e", "#ff3170");
+    g.fillStyle = "#741357";
+    for (let i = 0; i < 14; i++)
+      g.fillRect(350, 222 + i * 14, 300, 1 + i * 0.64);
+    g.restore();
+    for (let i = 0; i < 3; i++) {
+      g.fillStyle = ["#8e1b67", "#48105d", "#140935"][i];
+      g.beginPath();
+      g.moveTo(0, 370);
+      for (let x = 0; x <= 1000; x += 12) {
+        g.lineTo(
+          x,
+          346 -
+            Math.abs(x - 500) * (0.15 + 0.16 * Math.sin(x / 65 + i * 8)) -
+            R() * 29 +
+            i * 10,
+        );
+      }
+      g.lineTo(1000, 370);
+      g.fill();
+    }
+    g.fillStyle = "#120e33";
+    g.fillRect(0, 365, 1000, 199);
+    g.strokeStyle = "#b853f2";
+    g.lineWidth = 1.5;
+    g.beginPath();
+    for (let x = -24; x <= 24; x++) {
+      g.moveTo(500 + x * 22, 365);
+      g.lineTo(500 + x * 172, 563);
+    }
+    for (let i = 0; i < 17; i++) {
+      let y = 365 + Math.pow(1.395, i + (t % 1));
+      g.moveTo(0, y);
+      g.lineTo(1000, y);
+    }
+    g.stroke();
+    glow(500, 358, 107, "#fb3e96");
+  }
+  draw();
+  let clock;
+  function schedule() {
+    clearInterval(clock);
+    if (window.driftPaused || document.hidden) return;
+    clock = setInterval(() => {
+      if (!window.driftPaused && !document.hidden) {
+        t += 0.05;
+        draw();
+      }
+    }, 50);
+  }
+  window.addEventListener("drift-pause", schedule);
+  document.addEventListener("visibilitychange", schedule);
+  schedule();
+</script>

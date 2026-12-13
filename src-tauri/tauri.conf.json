@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Drift",
+  "version": "0.7.0",
+  "identifier": "org.driftwall.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "minHeight": 620,
+        "height": 784,
+        "backgroundColor": "#070708",
+        "width": 1160,
+        "title": "Drift",
+        "theme": "Dark",
+        "center": true,
+        "minWidth": 850
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost 'self'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPLOCALDATA/thumbs/*"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "windows": { "nsis": { "compression": "zlib" } },
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/mpv",
+      "binaries/DepotDownloader",
+      "binaries/RePKG"
+    ],
+    "resources": ["starter/", "notices/"]
+  }
+}

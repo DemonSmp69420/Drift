@@ -1,0 +1,92 @@
+<!doctype html><meta charset="utf-8" /><style>
+  * {
+    margin: 0;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    object-fit: cover;
+    background: #071422;
+  }</style
+><canvas width="1600" height="900"></canvas>
+<script>
+  const g = document.querySelector("canvas").getContext("2d");
+  g.scale(1.6, 1.6);
+  function sky(a, b) {
+    let h = g.createLinearGradient(0, 0, 0, 563);
+    h.addColorStop(0, a);
+    h.addColorStop(1, b);
+    g.fillStyle = h;
+    g.fillRect(0, 0, 1000, 563);
+  }
+  function disc(x, y, r, c) {
+    g.beginPath();
+    g.arc(x, y, r, 0, 7);
+    g.fillStyle = c;
+    g.fill();
+  }
+  function glow(x, y, r, c) {
+    let h = g.createRadialGradient(x, y, 0, x, y, r);
+    h.addColorStop(0, c + "af");
+    h.addColorStop(1, c + "00");
+    g.fillStyle = h;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  let seed = 104,
+    t = 0;
+  const R = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  function stars(n) {
+    for (let i = 0; i < n; i++)
+      disc(
+        (R() * 1000 + t * (1 + (i % 3))) % 1000,
+        R() * 563,
+        R() ** 3 * 1.7,
+        "#ffffffbb",
+      );
+  }
+  function draw() {
+    seed = 104;
+    sky("#020611", "#163967");
+    stars(950);
+    glow(564, 299, 335, "#3194ec");
+    glow(712, 174, 135, "#67edff");
+    g.save();
+    g.translate(547, 312);
+    g.rotate(-0.42);
+    function rings(a, b) {
+      for (let j = 0; j < 64; j++) {
+        g.beginPath();
+        g.ellipse(0, 0, 262 + j * 2, 38 + j * 0.4, 0, a, b);
+        g.lineWidth = 1.4;
+        g.strokeStyle = "rgba(165,223,255," + (0.12 + 0.55 * R()) + ")";
+        g.stroke();
+      }
+    }
+    rings(Math.PI, Math.PI * 2);
+    let planet = g.createRadialGradient(100, -91, 5, 0, 0, 186);
+    ["#ccfcff", "#429fee", "#18559b", "#0b204c", "#040919", "#6deaff"].forEach(
+      (c, i) => planet.addColorStop([0, 0.17, 0.42, 0.68, 0.98, 1][i], c),
+    );
+    disc(0, 0, 186, planet);
+    rings(0, Math.PI);
+    g.restore();
+    disc(176 + 15 * Math.cos(t / 6), 200 + 44 * Math.sin(t / 6), 30, "#94d4fb");
+    disc(171 + 15 * Math.cos(t / 6), 204 + 44 * Math.sin(t / 6), 29, "#081328");
+  }
+  draw();
+  let clock;
+  function schedule() {
+    clearInterval(clock);
+    if (window.driftPaused || document.hidden) return;
+    clock = setInterval(() => {
+      if (!window.driftPaused && !document.hidden) {
+        t += 0.05;
+        draw();
+      }
+    }, 50);
+  }
+  window.addEventListener("drift-pause", schedule);
+  document.addEventListener("visibilitychange", schedule);
+  schedule();
+</script>

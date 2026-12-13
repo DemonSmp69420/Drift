@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Chrome Drift</title>
+    <style>
+      body {
+        margin: 0;
+        background:
+          radial-gradient(ellipse at 58% 100%, #484848 0, transparent 58%),
+          #040405;
+        height: 100vh;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+      }
+      body:before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        background:
+          linear-gradient(#ffffff0b 1px, transparent 1px),
+          linear-gradient(90deg, #ffffff0b 1px, transparent 1px);
+        background-size: 5vw 5vw;
+        mask-image: radial-gradient(#000, transparent);
+      }
+      img {
+        width: min(78vw, 134vh);
+        animation: float 15s steps(300) infinite alternate;
+      }
+      @keyframes float {
+        from {
+          transform: translate(-2vw, 2vh) rotate(-5deg);
+          opacity: 0.86;
+        }
+        to {
+          transform: translate(2vw, -2vh) rotate(6deg);
+          opacity: 1;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <img src="Chrome.svg" alt="" />
+  </body>
+</html>

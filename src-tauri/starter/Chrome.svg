@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 320" fill="none">
+<defs>
+ <linearGradient id="edge" x1="0" x2=".82" y1=".2" y2=".8"><stop stop-color="#fff"/><stop offset=".1" stop-color="#222"/><stop offset=".24" stop-color="#aaa"/><stop offset=".31" stop-color="#fff"/><stop offset=".39" stop-color="#323232"/><stop offset=".56" stop-color="#777"/><stop offset=".67" stop-color="#fff"/><stop offset=".78" stop-color="#aaa"/><stop offset=".81" stop-color="#171717"/><stop offset="1" stop-color="#e6e6e6"/></linearGradient>
+ <linearGradient id="shine" x1=".18" y1=".05" x2=".86" y2=".89"><stop stop-color="#f7f7f7"/><stop offset=".08" stop-color="#333"/><stop offset=".31" stop-color="#060606"/><stop offset=".48" stop-color="#353535"/><stop offset=".59" stop-color="#737373"/><stop offset=".69" stop-color="white"/><stop offset=".76" stop-color="white"/><stop offset=".88" stop-color="#222"/><stop offset="1" stop-color="#aaa"/></linearGradient>
+ <radialGradient id="center" cx=".56" cy=".62" r=".59"><stop stop-color="#b0b0b0"/><stop offset=".14" stop-color="#595959"/><stop offset=".35" stop-color="#212121"/><stop offset=".53" stop-color="#0b0b0b"/><stop offset=".64" stop-color="#777"/><stop offset=".72" stop-color="#fff"/><stop offset="1" stop-color="#080808"/></radialGradient>
+ <path id="s" d="M0 -116 C 7 -25 24 -11 110 0 C 25 9 9 24 0 116 C -9 24 -25 9 -110 0 C -24 -11 -7 -25 0 -116Z" stroke-linejoin="round"/>
+ <g id="metal">
+  <use href="#s" fill="#111" stroke="url(#edge)" stroke-width="5"/>
+  <use href="#s" transform="scale(.977)" fill="url(#shine)" stroke="#090909" stroke-width="1"/>
+  <use href="#s" transform="scale(.89)" fill="url(#center)" opacity=".63"/>
+  <path d="M0 114 Q4 35 24 22 Q42 7 109 0 Q39 5 23 14 Q6 24 0 114" fill="#fff"/>
+  <path d="M-110 0 Q-34 -4 -20 -20 Q-5 -35 0 -114 Q-7 -32 -23 -22 Q-38 -9 -110 0" fill="#fff" opacity=".85"/>
+ </g>
+ <g id="outline">
+  <use href="#s" fill="#151515" fill-opacity=".18" stroke="url(#edge)" stroke-width="6"/>
+  <use href="#s" transform="scale(.94)" stroke="url(#shine)" stroke-width="3"/>
+ </g>
+</defs>
+<g transform="translate(300 170) rotate(7)"><use href="#metal"/></g>
+<g transform="translate(149 89) rotate(-7) scale(.66)"><use href="#outline"/></g>
+<g transform="translate(435 243) rotate(12) scale(.36)"><use href="#outline"/></g>
+<g transform="translate(402 64) scale(.14)"><use href="#metal"/></g>
+</svg>

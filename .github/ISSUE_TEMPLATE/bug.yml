@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a problem with Drift on Windows
+body:
+  - type: markdown
+    attributes:
+      value: Please remove Steam credentials, API keys, private paths and Steam Guard codes from screenshots and logs.
+  - type: input
+    id: version
+    attributes:
+      label: Drift version and package
+      placeholder: v0.7.0 portable
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce the problem?
+      description: Include the file format or public Workshop item ID if relevant. For playback problems, tell us whether Cinder Lake works.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows build, GPU and monitor layout
+      placeholder: Windows 11, two displays, span enabled

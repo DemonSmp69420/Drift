@@ -1,0 +1,90 @@
+<!doctype html><meta charset="utf-8" /><style>
+  * {
+    margin: 0;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    object-fit: cover;
+    background: #071422;
+  }</style
+><canvas width="1600" height="900"></canvas>
+<script>
+  const g = document.querySelector("canvas").getContext("2d");
+  g.scale(1.6, 1.6);
+  function sky(a, b) {
+    let h = g.createLinearGradient(0, 0, 0, 563);
+    h.addColorStop(0, a);
+    h.addColorStop(1, b);
+    g.fillStyle = h;
+    g.fillRect(0, 0, 1000, 563);
+  }
+  function disc(x, y, r, c) {
+    g.beginPath();
+    g.arc(x, y, r, 0, 7);
+    g.fillStyle = c;
+    g.fill();
+  }
+  function glow(x, y, r, c) {
+    let h = g.createRadialGradient(x, y, 0, x, y, r);
+    h.addColorStop(0, c + "af");
+    h.addColorStop(1, c + "00");
+    g.fillStyle = h;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  let seed = 104,
+    t = 0;
+  const R = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  function stars(n) {
+    for (let i = 0; i < n; i++)
+      disc(
+        (R() * 1000 + t * (1 + (i % 3))) % 1000,
+        R() * 563,
+        R() ** 3 * 1.7,
+        "#ffffffbb",
+      );
+  }
+  function draw() {
+    seed = 104;
+    sky("#02171c", "#082331");
+    glow(680, 218, 350, "#087e82");
+    glow(257, 469, 344, "#254990");
+    for (let j = 0; j < 132; j++) {
+      g.beginPath();
+      let r = j / 132;
+      g.strokeStyle =
+        "hsla(" +
+        (155 + r * 95) +
+        ",92%," +
+        (65 + 21 * Math.sin(j / 12)) +
+        "%,.60)";
+      g.lineWidth = 1.55;
+      for (let x = 0; x <= 1000; x += 5) {
+        let y =
+          282 +
+          117 * Math.sin(x * 0.006 + t * 0.45 + r * 4) +
+          82 * Math.cos(x * 0.004 - t * 0.35 + r * 3) +
+          65 * Math.sin(x * 0.009 + t * 0.21 + r * 2) +
+          90 * (r - 0.5);
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }
+  draw();
+  let clock;
+  function schedule() {
+    clearInterval(clock);
+    if (window.driftPaused || document.hidden) return;
+    clock = setInterval(() => {
+      if (!window.driftPaused && !document.hidden) {
+        t += 0.05;
+        draw();
+      }
+    }, 50);
+  }
+  window.addEventListener("drift-pause", schedule);
+  document.addEventListener("visibilitychange", schedule);
+  schedule();
+</script>

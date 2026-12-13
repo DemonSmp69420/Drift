@@ -1,0 +1,11 @@
+{
+  "identifier": "default",
+  "description": "Drift controls",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default","core:window:allow-set-theme",
+    "dialog:allow-open"
+  ]
+}
